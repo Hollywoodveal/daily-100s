@@ -32,6 +32,11 @@
       </div>
     </div>
 
+    <div class="card warn-banner" id="backupBanner" hidden>
+      <b>Back up your data.</b> <span id="backupText"></span>
+      <div class="btn-row"><button class="btn primary" id="backupNowBtn">Export backup now</button></div>
+    </div>
+
     <div class="card warn-banner" id="easeOffBanner" hidden>
       <b>Ease off today.</b> <span id="easeOffText"></span> Take it lighter, shorter sets, longer rests.
     </div>
@@ -113,7 +118,7 @@
         <button class="btn" id="calNext">&gt;</button>
       </div>
       <div class="cal-grid" id="calGrid"></div>
-      <p class="muted small">Tracking since Nov 7, 2026. Tap a day to see its sets. Green means all three goals hit that day.</p>
+      <p class="muted small"><span id="trackingSince"></span> Tap a day to see its sets. Green means all three goals hit that day.</p>
     </div>
     <div class="card" id="dayDetail" hidden>
       <h3 id="dayDetailTitle"></h3>
@@ -257,12 +262,17 @@
 
     <div class="card danger-zone">
       <h3>Data</h3>
-      <p class="muted small">Everything lives on this device only. Export a backup before switching phones.</p>
+      <p class="muted small">Everything lives on this device only. Export a JSON backup regularly and before switching phones. Restore it with Import JSON.</p>
+      <p class="muted small" id="storageStatus"></p>
+      <div class="btn-row">
+        <button class="btn" id="exportJsonBtn">Export JSON backup</button>
+        <button class="btn" id="importJsonBtn">Import JSON backup</button>
+      </div>
       <div class="btn-row">
         <button class="btn" id="exportCsvBtn">Export CSV</button>
-        <button class="btn" id="exportJsonBtn">Export JSON</button>
         <button class="btn" id="resetBtn">Reset all</button>
       </div>
+      <input type="file" id="importFile" accept="application/json,.json" hidden>
     </div>
   </section>
 </main>

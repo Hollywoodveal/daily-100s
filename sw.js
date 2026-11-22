@@ -1,5 +1,6 @@
-/* 100 Push-Ups, Squats and Crunches service worker. Cache-first, versioned. Bump CACHE on updates. */
-const CACHE = 'push100-v2';
+/* Daily 100s service worker. Serves the cached app instantly and refreshes the cache in the
+   background (stale-while-revalidate). Bump CACHE whenever you change a file. */
+const CACHE = 'push100-v3';
 const ASSETS = [
   './',
   './index.html',

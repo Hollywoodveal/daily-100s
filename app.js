@@ -28,55 +28,64 @@ const BADGES = [
 ];
 
 /* ---------- storage ---------- */
-function seed() {
-  const seedSets = [
-    ['2026-11-17', 'pushups', 10], ['2026-11-17', 'squats', 10], ['2026-11-17', 'crunches', 10],
-    ['2026-11-17', 'pushups', 10], ['2026-11-17', 'pushups', 10], ['2026-11-17', 'crunches', 20],
-    ['2026-11-17', 'squats', 30],
-    ['2026-11-18', 'pushups', 12], ['2026-11-18', 'squats', 30], ['2026-11-18', 'crunches', 25],
-    ['2026-11-18', 'pushups', 10], ['2026-11-18', 'crunches', 20],
-  ];
-  const sets = seedSets.map((s, i) => ({
-    id: 'seed-' + (i + 1),
-    date: s[0], ex: s[1], reps: s[2],
-    ts: new Date(s[0] + 'T12:00:00').getTime() + i * 60000,
-  }));
+/* A fresh, empty data set. Used on first run and after "Reset all". */
+function emptyDB() {
   return {
     settings: {
       dailyGoal: 100,
       weeklyGoals: { pushups: 700, squats: 700, crunches: 700 },
       reminder: { on: false, time: '07:00' },
     },
-    sets: sets,
+    sets: [],
     days: {},
     challenge: null,
     maxTests: [],
     measures: [],
-    eraStart: ERA_START,
+    eraStart: todayKey(),
+    lastBackup: null,
   };
 }
-function load() {
-  try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (raw) {
-      const d = JSON.parse(raw);
-      d.settings = d.settings || {};
-      d.settings.dailyGoal = d.settings.dailyGoal || 100;
-      d.settings.weeklyGoals = d.settings.weeklyGoals || { pushups: 700, squats: 700, crunches: 700 };
-      d.settings.reminder = d.settings.reminder || { on: false, time: '07:00' };
-      d.sets = d.sets || [];
-      d.days = d.days || {};
-      d.maxTests = d.maxTests || [];
-      d.measures = d.measures || [];
-      d.eraStart = d.eraStart || ERA_START;
-      return d;
-    }
-  } catch (e) { /* corrupted, start fresh */ }
-  const d = seed();
-  localStorage.setItem(STORE_KEY, JSON.stringify(d));
+/* Fill in any missing fields so older or imported data always has the full shape. */
+function normalize(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('not a backup');
+  d.settings = d.settings || {};
+  d.settings.dailyGoal = d.settings.dailyGoal || 100;
+  d.settings.weeklyGoals = d.settings.weeklyGoals || { pushups: 700, squats: 700, crunches: 700 };
+  d.settings.reminder = d.settings.reminder || { on: false, time: '07:00' };
+  d.sets = Array.isArray(d.sets) ? d.sets.filter((s) => s && s.date && s.ex && Number(s.reps) > 0) : [];
+  d.sets.forEach((s) => { s.reps = Math.floor(Number(s.reps)); s.ts = Number(s.ts) || new Date(s.date + 'T12:00:00').getTime(); });
+  d.days = d.days && typeof d.days === 'object' ? d.days : {};
+  d.challenge = d.challenge || null;
+  d.maxTests = Array.isArray(d.maxTests) ? d.maxTests : [];
+  d.measures = Array.isArray(d.measures) ? d.measures : [];
+  if (!d.eraStart) {
+    const dates = d.sets.map((s) => s.date).sort();
+    d.eraStart = dates[0] || ERA_START;
+  }
+  d.lastBackup = d.lastBackup || null;
   return d;
 }
-function save() { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); }
+function load() {
+  let raw = null;
+  try { raw = localStorage.getItem(STORE_KEY); } catch (e) { /* storage blocked */ }
+  if (raw) {
+    try { return normalize(JSON.parse(raw)); }
+    catch (e) {
+      /* Corrupted. Keep a copy instead of silently overwriting it, so it can be recovered. */
+      try { localStorage.setItem(STORE_KEY + '-corrupt-' + Date.now(), raw); } catch (e2) { /* ignore */ }
+    }
+  }
+  const d = emptyDB();
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(d)); } catch (e) { /* ignore */ }
+  return d;
+}
+let storageWarned = false;
+function save() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); }
+  catch (e) {
+    if (!storageWarned) { storageWarned = true; setTimeout(() => toast('Could not save. Storage may be full or blocked. Export a backup now.'), 0); }
+  }
+}
 let DB = load();
 
 /* ---------- dates ---------- */
@@ -172,9 +181,11 @@ function bestDay() {
   }
   return best;
 }
+/* "Log all done" fills are bookkeeping, not real sets, so they never count as a personal record. */
 function biggestSet() {
   let best = null;
   for (const s of DB.sets) {
+    if (s.fill) continue;
     if (!best || s.reps > best.reps) best = s;
   }
   return best;
@@ -199,7 +210,7 @@ function earnedBadges() {
   if (total >= 10000) out.add('reps-10000');
   const big = biggestSet();
   if (big && big.reps >= 50) out.add('set-50');
-  if (DB.challenge && DB.challenge.done) out.add('challenge-30');
+  if (DB.challenge && DB.challenge.done && DB.challenge.hits >= 30) out.add('challenge-30');
   return out;
 }
 
@@ -208,10 +219,33 @@ function challengeDay() {
   if (!DB.challenge || !DB.challenge.active) return null;
   const start = parseKey(DB.challenge.start);
   const today = new Date();
-  const day = Math.floor((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - start) / 86400000) + 1;
+  /* Math.round absorbs the 1-hour daylight-saving shift between two local midnights. */
+  const day = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - start) / 86400000) + 1;
   return day;
 }
 function challengeTarget(day) { return DB.challenge.base + 2 * (day - 1); }
+function challengeDayHit(day) {
+  const k = keyOf(addDays(parseKey(DB.challenge.start), day - 1));
+  const target = challengeTarget(day);
+  const t = dayTotals(k);
+  return t.pushups >= target && t.squats >= target && t.crunches >= target;
+}
+/* Days hit so far, counting only days that have already started. */
+function challengeHits(uptoDay) {
+  let n = 0;
+  for (let d = 1; d <= Math.min(uptoDay, 30); d++) if (challengeDayHit(d)) n++;
+  return n;
+}
+/* Called on every render: closes a challenge once day 30 has passed and records how it went. */
+function settleChallenge() {
+  const cd = challengeDay();
+  if (cd && cd > 30) {
+    DB.challenge.hits = challengeHits(30);
+    DB.challenge.active = false;
+    DB.challenge.done = true;
+    save();
+  }
+}
 
 /* ---------- toast / undo ---------- */
 let toastTimer = null;
@@ -258,7 +292,7 @@ function logAllDone() {
   for (const c of CORE) {
     const left = g - t[c.id];
     if (left > 0) {
-      DB.sets.push({ id: uid(), date: todayKey(), ex: c.id, reps: left, ts: Date.now() });
+      DB.sets.push({ id: uid(), date: todayKey(), ex: c.id, reps: left, ts: Date.now(), fill: true });
       added += left;
     }
   }
@@ -309,6 +343,16 @@ function renderToday() {
     eb.hidden = true;
   }
 
+  renderReminder();
+  renderChallengeBanner();
+  renderTodayBody();
+}
+/* Only touches the banner, so it can run every minute without wiping half-typed reps. */
+function renderReminder() {
+  const tk = todayKey();
+  const t = dayTotals(tk);
+  const g = DB.settings.dailyGoal;
+  const complete = dayComplete(tk);
   const rb = document.getElementById('reminderBanner');
   const rem = DB.settings.reminder;
   if (rem.on && !complete) {
@@ -324,26 +368,29 @@ function renderToday() {
   } else {
     rb.hidden = true;
   }
-
+}
+function renderChallengeBanner() {
+  const t = dayTotals(todayKey());
   const cb = document.getElementById('challengeBanner');
+  settleChallenge();
   const cd = challengeDay();
-  if (cd && DB.challenge) {
-    if (cd > 30) {
-      DB.challenge.active = false;
-      DB.challenge.done = true;
-      save();
-    } else {
-      const target = challengeTarget(cd);
-      const doneCount = (t.pushups >= target ? 1 : 0) + (t.squats >= target ? 1 : 0) + (t.crunches >= target ? 1 : 0);
-      cb.hidden = false;
-      document.getElementById('challengeBannerText').textContent =
-        'Challenge day ' + cd + ' of 30. Target today is ' + target + ' reps per exercise. You are at ' + doneCount + ' of 3.';
-      document.getElementById('challengeBannerFill').style.width = Math.round((cd / 30) * 100) + '%';
-    }
+  if (cd && cd >= 1 && cd <= 30) {
+    const target = challengeTarget(cd);
+    const doneCount = (t.pushups >= target ? 1 : 0) + (t.squats >= target ? 1 : 0) + (t.crunches >= target ? 1 : 0);
+    cb.hidden = false;
+    document.getElementById('challengeBannerText').textContent =
+      'Challenge day ' + cd + ' of 30. Target today is ' + target + ' reps per exercise. You are at ' + doneCount + ' of 3. ' +
+      'Days hit so far: ' + challengeHits(cd) + '.';
+    document.getElementById('challengeBannerFill').style.width = Math.round((cd / 30) * 100) + '%';
   } else {
     cb.hidden = true;
   }
-
+}
+function renderTodayBody() {
+  const tk = todayKey();
+  const t = dayTotals(tk);
+  const g = DB.settings.dailyGoal;
+  const info = dayInfo(tk);
   document.getElementById('rings').innerHTML = CORE.map((c) => ringHtml(c, t[c.id], g)).join('');
 
   const wrap = document.getElementById('exerciseCards');
@@ -419,6 +466,7 @@ function renderHistory() {
   const { y, m } = calCursor;
   const title = new Date(y, m, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   document.getElementById('calTitle').textContent = title;
+  document.getElementById('trackingSince').textContent = 'Tracking since ' + fmtShort(DB.eraStart) + ', ' + parseKey(DB.eraStart).getFullYear() + '.';
   const grid = document.getElementById('calGrid');
   grid.innerHTML = '';
   ['S', 'M', 'T', 'W', 'T', 'F', 'S'].forEach((d) => {
@@ -557,13 +605,20 @@ function renderRecords() {
     const t = dayTotals(todayKey());
     const doneCount = (t.pushups >= target ? 1 : 0) + (t.squats >= target ? 1 : 0) + (t.crunches >= target ? 1 : 0);
     document.getElementById('challengeActiveText').textContent =
-      'Day ' + cd + ' of 30, started ' + fmtShort(DB.challenge.start) + '. Target today is ' + target + ' reps per exercise. You are at ' + doneCount + ' of 3.';
+      'Day ' + cd + ' of 30, started ' + fmtShort(DB.challenge.start) + '. Target today is ' + target + ' reps per exercise. You are at ' + doneCount + ' of 3. ' +
+      'Days hit so far: ' + challengeHits(cd) + ' of ' + cd + '.';
     document.getElementById('challengeActiveFill').style.width = Math.round((cd / 30) * 100) + '%';
+    document.getElementById('challengeStop').textContent = 'Stop challenge';
   } else if (DB.challenge && DB.challenge.done) {
     setup.hidden = true;
     active.hidden = false;
-    document.getElementById('challengeActiveText').textContent = 'Challenge complete. All 30 days done.';
-    document.getElementById('challengeActiveFill').style.width = '100%';
+    if (DB.challenge.hits == null) { DB.challenge.hits = challengeHits(30); save(); }
+    const hits = DB.challenge.hits;
+    document.getElementById('challengeActiveText').textContent = hits >= 30
+      ? 'Challenge complete. You hit the target all 30 days.'
+      : 'Challenge over. You hit the target on ' + hits + ' of 30 days. The badge needs all 30.';
+    document.getElementById('challengeActiveFill').style.width = Math.round((hits / 30) * 100) + '%';
+    document.getElementById('challengeStop').textContent = 'Set up a new challenge';
   } else {
     setup.hidden = false;
     active.hidden = true;
@@ -576,7 +631,8 @@ function renderRecords() {
   const rows = [];
   rows.push(['Biggest single set', big ? big.reps + ' reps, ' + EX_NAME[big.ex] + ', ' + fmtShort(big.date) : 'Not yet']);
   rows.push(['Best day', bd ? bd.total + ' reps, ' + fmtShort(bd.date) : 'Not yet']);
-  rows.push(['Fastest to 100', f100 ? 'First 100 day was ' + fmtShort(f100) + ' (time not tracked)' : 'Not yet. No day has hit 100 on all three.']);
+  const g = DB.settings.dailyGoal;
+  rows.push(['First goal day', f100 ? fmtShort(f100) : 'Not yet. No day has hit ' + g + ' on all three.']);
   pr.innerHTML = rows.map((r) => '<div class="item"><span><b>' + r[0] + '</b></span><span>' + r[1] + '</span></div>').join('');
 
   const earned = earnedBadges();
@@ -662,9 +718,17 @@ function renderSettings() {
     return '<p class="muted small" style="margin:6px 0 2px">' + c.name + ': ' + t[c.id] + ' of ' + goal + ' this week</p>' +
       '<div class="bar" style="margin:2px 0 8px"><div class="bar-fill" style="width:' + Math.round(pct * 100) + '%;background:' + c.color + '"></div></div>';
   }).join('');
+
+  const parts = [];
+  parts.push(DB.lastBackup ? 'Last backup: ' + fmtShort(DB.lastBackup) + '.' : 'No backup exported yet.');
+  if (persisted === true) parts.push('The browser has agreed to keep this data.');
+  else if (persisted === false) parts.push('The browser has not promised to keep this data, so export backups.');
+  if (!isStandalone()) parts.push('Tip: install to your Home Screen for safer storage.');
+  document.getElementById('storageStatus').textContent = parts.join(' ');
 }
 
 function renderAll() {
+  renderBackupBanner();
   renderToday();
   renderHistory();
   renderRecords();
@@ -683,47 +747,101 @@ function download(filename, text, type) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+/* One flat table so it opens cleanly in any spreadsheet. The "type" column says what each row is. */
 function exportCsv() {
-  let csv = 'date,exercise,reps\n';
+  const rows = [['type', 'date', 'exercise', 'counts_toward', 'reps', 'weight_lbs', 'waist_in']];
   const sorted = DB.sets.slice().sort((a, b) => a.date.localeCompare(b.date) || a.ts - b.ts);
-  for (const s of sorted) csv += s.date + ',' + s.ex + ',' + s.reps + '\n';
-  csv += '\nmax_tests\n date,exercise,reps\n';
-  for (const m of DB.maxTests) csv += ' ' + m.date + ',' + m.ex + ',' + m.reps + '\n';
-  csv += '\nmeasurements\n date,weight_lbs,waist_in\n';
-  for (const m of DB.measures) csv += ' ' + m.date + ',' + (m.weight || '') + ',' + (m.waist || '') + '\n';
-  download('100-pushups-export.csv', csv, 'text/csv');
+  for (const s of sorted) rows.push([s.fill ? 'set (log all done)' : 'set', s.date, s.ex, PARENT[s.ex] || s.ex, s.reps, '', '']);
+  for (const m of DB.maxTests.slice().sort((a, b) => a.date.localeCompare(b.date))) rows.push(['max test', m.date, m.ex, PARENT[m.ex] || m.ex, m.reps, '', '']);
+  for (const m of DB.measures.slice().sort((a, b) => a.date.localeCompare(b.date))) rows.push(['measurement', m.date, '', '', '', m.weight || '', m.waist || '']);
+  const csv = rows.map((r) => r.join(',')).join('\n') + '\n';
+  download('daily-100s-' + todayKey() + '.csv', csv, 'text/csv');
   toast('CSV downloaded.');
 }
 function exportJson() {
-  download('100-pushups-backup.json', JSON.stringify(DB, null, 2), 'application/json');
-  toast('JSON backup downloaded.');
+  DB.lastBackup = todayKey();
+  save();
+  download('daily-100s-backup-' + todayKey() + '.json', JSON.stringify(DB, null, 2), 'application/json');
+  renderAll();
+  toast('JSON backup downloaded. Keep it somewhere safe, like Files or iCloud Drive.');
+}
+function importJson(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    let incoming;
+    try { incoming = normalize(JSON.parse(reader.result)); }
+    catch (e) { toast('That file is not a Daily 100s JSON backup.'); return; }
+    const msg = 'Restore this backup? It has ' + incoming.sets.length + ' sets. It will replace everything currently in the app.';
+    if (!window.confirm(msg)) return;
+    DB = incoming;
+    DB.lastBackup = DB.lastBackup || todayKey();
+    save();
+    renderAll();
+    toast('Backup restored.');
+  };
+  reader.onerror = () => toast('Could not read that file.');
+  reader.readAsText(file);
+}
+
+/* ---------- storage safety ---------- */
+let persisted = null;
+function requestPersistence() {
+  if (!navigator.storage || !navigator.storage.persist) return;
+  navigator.storage.persisted()
+    .then((p) => p || navigator.storage.persist())
+    .then((p) => { persisted = !!p; renderSettings(); })
+    .catch(() => {});
+}
+function isStandalone() {
+  return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+}
+function daysSince(k) { return Math.round((parseKey(todayKey()) - parseKey(k)) / 86400000); }
+function renderBackupBanner() {
+  const el = document.getElementById('backupBanner');
+  const txt = document.getElementById('backupText');
+  if (!DB.sets.length) { el.hidden = true; return; }
+  let msg = '';
+  if (!DB.lastBackup) msg = 'You have never exported a backup.';
+  else if (daysSince(DB.lastBackup) >= 7) msg = 'Your last backup was ' + daysSince(DB.lastBackup) + ' days ago.';
+  if (msg && !isStandalone()) msg += ' Add this app to your Home Screen too, so the browser is less likely to clear it.';
+  el.hidden = !msg;
+  txt.textContent = msg;
 }
 
 /* ---------- rest timer ---------- */
+/* Counts down against a fixed end time, so it stays right even if the phone locks or the tab sleeps. */
 let timerSecs = 60;
 let timerLeft = 60;
+let timerEnd = 0;
 let timerHandle = null;
 function fmtTimer(s) {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
 function drawTimer() { document.getElementById('timerDisplay').textContent = fmtTimer(timerLeft); }
 function stopTimer() {
-  if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
+  if (timerHandle) {
+    clearInterval(timerHandle); timerHandle = null;
+    timerLeft = Math.max(0, Math.ceil((timerEnd - Date.now()) / 1000));
+  }
   document.getElementById('timerStart').textContent = 'Start';
 }
+function tickTimer() {
+  if (!timerHandle) return;
+  timerLeft = Math.max(0, Math.ceil((timerEnd - Date.now()) / 1000));
+  drawTimer();
+  if (timerLeft <= 0) {
+    clearInterval(timerHandle); timerHandle = null;
+    document.getElementById('timerStart').textContent = 'Start';
+    toast('Rest over. Go again.');
+    if (navigator.vibrate) navigator.vibrate(200);
+  }
+}
 function startTimer() {
-  if (timerHandle) { stopTimer(); return; }
+  if (timerHandle) { stopTimer(); drawTimer(); return; }
   if (timerLeft <= 0) timerLeft = timerSecs;
+  timerEnd = Date.now() + timerLeft * 1000;
   document.getElementById('timerStart').textContent = 'Pause';
-  timerHandle = setInterval(() => {
-    timerLeft--;
-    drawTimer();
-    if (timerLeft <= 0) {
-      stopTimer();
-      toast('Rest over. Go again.');
-      if (navigator.vibrate) navigator.vibrate(200);
-    }
-  }, 1000);
+  timerHandle = setInterval(tickTimer, 250);
 }
 
 /* ---------- wiring ---------- */
@@ -859,14 +977,42 @@ document.getElementById('saveReminder').addEventListener('click', () => {
 
 document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
 document.getElementById('exportJsonBtn').addEventListener('click', exportJson);
+document.getElementById('backupNowBtn').addEventListener('click', exportJson);
+document.getElementById('importJsonBtn').addEventListener('click', () => document.getElementById('importFile').click());
+document.getElementById('importFile').addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) importJson(f);
+  e.target.value = '';
+});
 document.getElementById('resetBtn').addEventListener('click', () => {
   if (!window.confirm('Delete all data in this app? This cannot be undone. Export a backup first if you want to keep it.')) return;
-  localStorage.removeItem(STORE_KEY);
-  DB = seed();
+  DB = emptyDB();
   save();
   renderAll();
   toast('All data reset.');
 });
 
+/* Refresh when the app comes back to the screen and once a minute, so the reminder banner
+   shows on time and the date rolls over at midnight without a reload. */
+let lastRenderDay = todayKey();
+let lastRenderMin = -1;
+function refreshIfStale() {
+  const now = new Date();
+  const tk = todayKey();
+  if (tk !== lastRenderDay) {
+    lastRenderDay = tk;
+    calCursor = { y: now.getFullYear(), m: now.getMonth() };
+    selectedDay = tk;
+    renderAll();
+  } else if (now.getMinutes() !== lastRenderMin) {
+    lastRenderMin = now.getMinutes();
+    renderReminder();
+  }
+  tickTimer();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshIfStale(); });
+setInterval(refreshIfStale, 30000);
+
 drawTimer();
 renderAll();
+requestPersistence();
