@@ -17,9 +17,15 @@ function mergeDB(a, b) {
   const resetAt = Math.max(a.resetAt || 0, b.resetAt || 0);
   const deleted = Object.assign({}, b.deleted);
   for (const [k, v] of Object.entries(a.deleted || {})) deleted[k] = Math.max(v, deleted[k] || 0);
+  /* Same item on both sides: keep the most recently edited copy. */
+  const editTs = (x) => Number(x.et) || Number(x.ts) || 0;
   const mergeList = (la, lb) => {
     const m = new Map();
-    for (const x of lb.concat(la)) if (x && x.id && !m.has(x.id)) m.set(x.id, x);
+    for (const x of lb.concat(la)) {
+      if (!x || !x.id) continue;
+      const cur = m.get(x.id);
+      if (!cur || editTs(x) > editTs(cur)) m.set(x.id, x);
+    }
     return [...m.values()].filter((x) => !deleted[x.id] && itemTs(x) >= resetAt);
   };
   const newer = (a.metaTs || 0) >= (b.metaTs || 0) ? a : b;
@@ -53,6 +59,7 @@ const Sync = (() => {
   let busy = false;
   let again = false;
   let lastError = '';
+  let status = 'idle'; /* idle | busy | ok | offline | error */
 
   function loadCfg() {
     try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch (e) { return {}; }
@@ -89,9 +96,11 @@ const Sync = (() => {
 
   async function syncNow(opts) {
     if (!cfg.code) return false;
-    if (!navigator.onLine) { lastError = 'Offline. Will sync when you are back online.'; render(); return false; }
+    if (!navigator.onLine) { lastError = 'Offline. Will sync when you are back online.'; status = 'offline'; render(); return false; }
     if (busy) { again = true; return false; }
     busy = true;
+    status = 'busy';
+    render();
     try {
       const remote = await api('GET');
       const merged = remote ? mergeDB(DB, remote.data) : normalize(JSON.parse(JSON.stringify(DB)));
@@ -105,10 +114,12 @@ const Sync = (() => {
       cfg.lastSync = Date.now();
       saveCfg();
       lastError = '';
+      status = 'ok';
       if (opts && opts.toast) toast('Synced.');
       return true;
     } catch (e) {
       lastError = 'Sync failed: ' + e.message + '. Will retry.';
+      status = navigator.onLine ? 'error' : 'offline';
       if (opts && opts.toast) toast('Sync failed. Check your connection.');
       return false;
     } finally {
@@ -148,8 +159,13 @@ const Sync = (() => {
     toast('Linked. Your data from both devices is merged.');
     Push.refresh();
   }
-  function disable() {
-    if (!window.confirm('Turn off sync on this device? Your data stays here and on the server. You can link again with the same code.')) return;
+  async function disable() {
+    const ok = await confirmSheet({
+      title: 'Turn off sync on this device?',
+      text: 'Your data stays here and online. You can link again later with the same code.',
+      ok: 'Turn off',
+    });
+    if (!ok) return;
     cfg = {};
     saveCfg();
     render();
@@ -157,7 +173,19 @@ const Sync = (() => {
     toast('Sync turned off on this device.');
   }
 
+  function renderIndicator() {
+    const el = document.getElementById('syncIndicator');
+    if (!el) return;
+    el.hidden = !cfg.code;
+    if (!cfg.code) return;
+    const st = status === 'idle' ? (cfg.lastSync ? 'ok' : 'busy') : status;
+    el.className = 'sync-ind ' + st;
+    const label = { ok: 'Synced', busy: 'Syncing', offline: 'Offline. Changes will sync later', error: 'Sync failed. Will retry' }[st];
+    el.setAttribute('aria-label', label);
+    el.title = label;
+  }
   function render() {
+    renderIndicator();
     const off = document.getElementById('syncOff');
     if (!off) return;
     const on = document.getElementById('syncOn');
@@ -180,6 +208,12 @@ const Sync = (() => {
       catch (e) { toast('Copy failed. Long-press the code to copy it.'); }
     });
     window.addEventListener('online', () => schedule(500));
+    window.addEventListener('offline', () => { status = 'offline'; render(); });
+    document.getElementById('syncIndicator').addEventListener('click', () => {
+      showTab('settings');
+      setTimeout(() => document.getElementById('syncCard').scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+      if (status !== 'busy') syncNow();
+    });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(300); });
     render();
     schedule(800);

@@ -7,6 +7,12 @@ share cards, badges, a 30-day challenge, max-rep tests, measurements, recovery
 notes, light and dark themes, optional sync across devices, push reminders, and
 CSV export plus JSON backup and restore.
 
+Also: a first-run welcome, one logging panel with an exercise switcher, a floating
+rest timer, tap-to-edit sets, adding sets to past days, a second ring lap past your
+goal, stacked tappable charts, medal badges with progress, auto-saving settings,
+bottom sheets instead of browser pop-ups, iPhone launch screens and a sync status
+indicator.
+
 Live at https://daily-100s.pages.dev
 
 ## How it works
@@ -37,7 +43,7 @@ Because the data is on one device only:
 Pushes to `main` deploy automatically to Cloudflare Pages
 (https://daily-100s.pages.dev). Edit a file here on GitHub and the live site updates.
 
-When you change any file, bump `CACHE` in `sw.js` (for example `push100-v4` → `push100-v5`)
+When you change any file, bump `CACHE` in `sw.js` (for example `push100-v6` → `push100-v7`)
 so installed copies drop the old cache.
 
 ## Run locally
@@ -64,3 +70,4 @@ Then open http://localhost:8000. Sync and push need the backend; run
 - `manifest.webmanifest` — installable app manifest
 - `sw.js` — service worker, caches the app shell for offline use
 - `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `apple-touch-icon.png` — app icons
+- `splash/` — iPhone launch screens, one per screen size
