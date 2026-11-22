@@ -1,0 +1,8 @@
+name = "daily-100s"
+pages_build_output_dir = "."
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "daily-100s"
+database_id = "5a26a73e-8b8f-41c7-ba32-efb59967a247"

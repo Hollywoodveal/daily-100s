@@ -14,7 +14,10 @@
 <body>
 <header class="app-header">
   <div class="brand"><span class="brand-mark">100</span><span>Daily 100s</span></div>
-  <div class="streak" id="streakBadge" title="Day streak">Streak <b id="streakNum">0</b></div>
+  <div class="streak t0" id="streakBadge" title="Day streak">
+    <svg class="flame" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c1 3.2-.6 5-2 6.6C8.6 10.2 7 12 7 14.6 7 18.1 9.3 21 12 21s5-2.9 5-6.4c0-2-1-3.6-2-4.8-.3 1.5-1 2.6-2.1 3.1.4-3.6-.4-7.7-.9-10.9z"/></svg>
+    <b id="streakNum">0</b>
+  </div>
 </header>
 
 <main id="views">
@@ -30,6 +33,14 @@
         <div class="stat"><b id="statTotal">0</b><span>total reps</span></div>
         <div class="stat"><b id="statBest">0</b><span>best streak</span></div>
       </div>
+      <button class="btn subtle share" id="shareBtn">Share today</button>
+    </div>
+
+    <div class="card recap" id="recapCard" hidden>
+      <div class="eyebrow">Weekly recap</div>
+      <h3 id="recapTitle"></h3>
+      <div id="recapBody"></div>
+      <button class="btn subtle" id="recapDismiss">Got it</button>
     </div>
 
     <div class="card warn-banner" id="backupBanner" hidden>
@@ -60,7 +71,7 @@
 
     <div id="exerciseCards"></div>
 
-    <div class="card">
+    <div class="card" id="timerCard">
       <h3>Rest timer</h3>
       <div class="timer-display" id="timerDisplay">1:00</div>
       <div class="seg" id="timerSeg">
@@ -78,6 +89,7 @@
       <h3>Today's sets</h3>
       <div id="todaySets" class="list"></div>
       <p class="muted small" id="todaySetsEmpty">No sets logged yet today.</p>
+      <button class="btn subtle" id="undoLast" hidden>Undo last set</button>
     </div>
 
     <div class="card">
@@ -110,6 +122,11 @@
 
   <!-- HISTORY -->
   <section class="view" id="view-history">
+    <div class="card">
+      <h3>Your year</h3>
+      <div class="hm-scroll" id="heatmapScroll"><div id="heatmap" class="heatmap"></div></div>
+      <div class="hm-legend"><span class="muted small" id="heatmapSummary"></span><span class="hm-key"><i class="hm-cell l0"></i><i class="hm-cell l1"></i><i class="hm-cell l2"></i><i class="hm-cell l3"></i><i class="hm-cell l4"></i></span></div>
+    </div>
     <div class="card">
       <h3>Calendar</h3>
       <div class="cal-head">
@@ -235,12 +252,54 @@
 
     <div class="card">
       <h3>Daily reminder</h3>
-      <label class="check-row"><input type="checkbox" id="reminderOn"><span><b>Show an in-page reminder</b> <span class="muted">This is not a push notification. It only shows a banner inside this app.</span></span></label>
       <div class="field">
         <label for="reminderTime">Reminder time</label>
         <input id="reminderTime" type="time" value="07:00">
       </div>
+      <label class="check-row"><input type="checkbox" id="reminderOn"><span><b>Show a banner in the app</b> <span class="muted">After this time, if you are not done yet.</span></span></label>
       <button class="btn primary" id="saveReminder">Save reminder</button>
+      <h3 style="margin-top:16px">Push notifications</h3>
+      <p class="muted small" id="pushStatus"></p>
+      <button class="btn primary" id="pushOnBtn">Turn on notifications</button>
+      <div class="btn-row" id="pushOnRow" hidden>
+        <button class="btn" id="pushTestBtn">Send a test</button>
+        <button class="btn" id="pushOffBtn">Turn off</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Sync across devices</h3>
+      <div id="syncOff">
+        <p class="muted small">Keeps a copy of your data online and links your phones with a private code. No account needed.</p>
+        <button class="btn primary" id="syncEnableBtn" style="width:100%">Turn on sync</button>
+        <div class="field">
+          <label for="syncJoinInput">Already have a code from another device?</label>
+          <input id="syncJoinInput" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">
+        </div>
+        <button class="btn" id="syncJoinBtn" style="width:100%">Link this device</button>
+      </div>
+      <div id="syncOn" hidden>
+        <p class="muted small">Your sync code. Enter it on another device to link it. Anyone with this code can see your workout data, so keep it private.</p>
+        <div class="sync-code" id="syncCode"></div>
+        <p class="muted small" id="syncStatus"></p>
+        <div class="btn-row">
+          <button class="btn" id="syncCopyBtn">Copy code</button>
+          <button class="btn" id="syncNowBtn">Sync now</button>
+        </div>
+        <button class="btn subtle" id="syncOffBtn">Turn off on this device</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Appearance and feel</h3>
+      <div class="seg" id="themeSeg">
+        <button data-theme="auto">Auto</button>
+        <button data-theme="dark">Dark</button>
+        <button data-theme="light">Light</button>
+      </div>
+      <label class="check-row"><input type="checkbox" id="autoRestOn"><span><b>Auto rest timer</b> <span class="muted">Starts the rest timer each time you log a set.</span></span></label>
+      <label class="check-row"><input type="checkbox" id="soundOn"><span><b>Sounds</b> <span class="muted">Timer beeps, rep clicks and celebrations.</span></span></label>
+      <label class="check-row"><input type="checkbox" id="hapticsOn"><span><b>Haptics</b> <span class="muted">Small vibrations on taps and milestones.</span></span></label>
     </div>
 
     <div class="card">
@@ -286,7 +345,25 @@
 
 <div class="toast" id="toast"></div>
 
+<div class="counter" id="counter" hidden>
+  <div class="counter-top">
+    <button class="btn" id="counterCancel">Cancel</button>
+    <div><b id="counterTitle"></b><span class="muted small" id="counterSub"></span></div>
+    <button class="btn" id="counterMotion">Motion: off</button>
+  </div>
+  <div class="counter-pad" id="counterPad">
+    <div class="counter-num" id="counterNum">0</div>
+    <p class="muted" id="counterHint"></p>
+  </div>
+  <div class="counter-bottom">
+    <button class="btn" id="counterMinus">−1</button>
+    <button class="btn primary" id="counterDone">Close</button>
+  </div>
+</div>
+
+<script src="fx.js"></script>
 <script src="app.js"></script>
+<script src="sync.js"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(()=>{}));

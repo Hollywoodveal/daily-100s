@@ -1,0 +1,15 @@
+name: Send due reminders
+
+# Every 15 minutes, ask the site to send any push reminders that are due.
+# GitHub may run scheduled jobs a few minutes late; that is fine for reminders.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: curl -fsS --max-time 60 https://daily-100s.pages.dev/api/push/tick

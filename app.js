@@ -30,7 +30,7 @@ const BADGES = [
 /* ---------- storage ---------- */
 /* A fresh, empty data set. Used on first run and after "Reset all". */
 function emptyDB() {
-  return {
+  return normalize({
     settings: {
       dailyGoal: 100,
       weeklyGoals: { pushups: 700, squats: 700, crunches: 700 },
@@ -43,7 +43,11 @@ function emptyDB() {
     measures: [],
     eraStart: todayKey(),
     lastBackup: null,
-  };
+    recapSeen: null,
+    deleted: {},
+    resetAt: 0,
+    metaTs: 0,
+  });
 }
 /* Fill in any missing fields so older or imported data always has the full shape. */
 function normalize(d) {
@@ -52,6 +56,10 @@ function normalize(d) {
   d.settings.dailyGoal = d.settings.dailyGoal || 100;
   d.settings.weeklyGoals = d.settings.weeklyGoals || { pushups: 700, squats: 700, crunches: 700 };
   d.settings.reminder = d.settings.reminder || { on: false, time: '07:00' };
+  if (!['auto', 'dark', 'light'].includes(d.settings.theme)) d.settings.theme = 'auto';
+  if (typeof d.settings.autoRest !== 'boolean') d.settings.autoRest = true;
+  if (typeof d.settings.sound !== 'boolean') d.settings.sound = true;
+  if (typeof d.settings.haptics !== 'boolean') d.settings.haptics = true;
   d.sets = Array.isArray(d.sets) ? d.sets.filter((s) => s && s.date && s.ex && Number(s.reps) > 0) : [];
   d.sets.forEach((s) => { s.reps = Math.floor(Number(s.reps)); s.ts = Number(s.ts) || new Date(s.date + 'T12:00:00').getTime(); });
   d.days = d.days && typeof d.days === 'object' ? d.days : {};
@@ -63,6 +71,10 @@ function normalize(d) {
     d.eraStart = dates[0] || ERA_START;
   }
   d.lastBackup = d.lastBackup || null;
+  d.recapSeen = d.recapSeen || null;
+  d.deleted = d.deleted && typeof d.deleted === 'object' ? d.deleted : {};
+  d.resetAt = Number(d.resetAt) || 0;
+  d.metaTs = Number(d.metaTs) || 0;
   return d;
 }
 function load() {
@@ -80,9 +92,13 @@ function load() {
   return d;
 }
 let storageWarned = false;
+/* Mark settings/challenge as changed now, so sync knows which device's copy is newer. */
+function touchMeta() { DB.metaTs = Date.now(); }
 function save() {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); }
-  catch (e) {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(DB));
+    if (typeof Sync !== 'undefined') Sync.schedule();
+  } catch (e) {
     if (!storageWarned) { storageWarned = true; setTimeout(() => toast('Could not save. Storage may be full or blocked. Export a backup now.'), 0); }
   }
 }
@@ -243,6 +259,7 @@ function settleChallenge() {
     DB.challenge.hits = challengeHits(30);
     DB.challenge.active = false;
     DB.challenge.done = true;
+    touchMeta();
     save();
   }
 }
@@ -266,26 +283,102 @@ function toast(msg, undoFn) {
 }
 
 /* ---------- actions ---------- */
+function snapshot() { return { totals: dayTotals(todayKey()), complete: dayComplete(todayKey()), badges: earnedBadges(), level: levelInfo().level }; }
 function addSet(ex, reps, dateKey) {
   reps = Math.floor(Number(reps));
   if (!reps || reps < 1 || reps > 1000) { toast('Enter reps between 1 and 1000.'); return false; }
-  DB.sets.push({ id: uid(), date: dateKey || todayKey(), ex: ex, reps: reps, ts: Date.now() });
+  const before = snapshot();
+  const set = { id: uid(), date: dateKey || todayKey(), ex: ex, reps: reps, ts: Date.now() };
+  DB.sets.push(set);
   save();
   renderAll();
+  FX.haptic('light');
+  const celebrated = celebrate(before);
+  if (!celebrated) {
+    toast('Logged ' + reps + ' ' + (EX_NAME[ex] || ex).toLowerCase() + '.', () => removeSet(set.id));
+  }
+  if (DB.settings.autoRest && !dayComplete(todayKey())) restartTimer();
   return true;
 }
-function deleteSet(id) {
+/* Delete without the toast; used by Undo. Leaves a tombstone so sync removes it everywhere. */
+function removeSet(id) {
   const idx = DB.sets.findIndex((s) => s.id === id);
-  if (idx < 0) return;
-  lastDeleted = DB.sets[idx];
-  DB.sets.splice(idx, 1);
+  if (idx < 0) return null;
+  const s = DB.sets.splice(idx, 1)[0];
+  DB.deleted[id] = Date.now();
   save();
+  return s;
+}
+function restoreSet(s) {
+  delete DB.deleted[s.id];
+  DB.sets.push(s);
+  save();
+}
+function deleteSet(id) {
+  const s = removeSet(id);
+  if (!s) return;
+  lastDeleted = s;
   renderAll();
   toast('Set deleted.', () => {
-    if (lastDeleted) { DB.sets.push(lastDeleted); save(); lastDeleted = null; }
+    if (lastDeleted) { restoreSet(lastDeleted); lastDeleted = null; }
   });
 }
+function undoLastSet() {
+  const sets = setsFor(todayKey());
+  if (!sets.length) { toast('Nothing to undo today.'); return; }
+  const last = sets[sets.length - 1];
+  const s = removeSet(last.id);
+  renderAll();
+  FX.haptic('light');
+  toast('Removed ' + s.reps + ' ' + (EX_NAME[s.ex] || s.ex).toLowerCase() + '.', () => restoreSet(s));
+}
+
+/* ---------- celebrations ---------- */
+function popRing(id) {
+  const el = document.querySelector('.ring[data-ex="' + id + '"]');
+  if (!el) return;
+  el.classList.remove('pop');
+  void el.offsetWidth; /* restart the animation */
+  el.classList.add('pop');
+}
+/* Compares before/after a change and celebrates anything newly reached. Returns true if it showed something. */
+function celebrate(before) {
+  const g = DB.settings.dailyGoal;
+  const now = snapshot();
+  let shown = false;
+  const closed = CORE.filter((c) => before.totals[c.id] < g && now.totals[c.id] >= g);
+  closed.forEach((c) => popRing(c.id));
+  const newBadges = BADGES.filter((b) => now.badges.has(b.id) && !before.badges.has(b.id));
+  if (!before.complete && now.complete) {
+    FX.confetti({ count: 180 });
+    FX.play('win');
+    FX.haptic('success');
+    const st = streakNow();
+    toast('All three done! ' + (st > 1 ? st + '-day streak.' : 'Streak started.'));
+    stopTimer();
+    shown = true;
+  } else if (closed.length) {
+    FX.confetti({ count: 50, spread: 0.6, originY: 0.45 });
+    FX.play('ring');
+    FX.haptic('success');
+    toast(closed.map((c) => c.name).join(' and ') + ' ring closed!');
+    shown = true;
+  }
+  if (newBadges.length) {
+    setTimeout(() => {
+      FX.confetti({ count: 90, spread: 0.8, originY: 0.2 });
+      FX.play('win');
+      toast('Badge unlocked: ' + newBadges.map((b) => b.name).join(', ') + '.');
+    }, shown ? 2200 : 0);
+    shown = true;
+  } else if (now.level > before.level) {
+    setTimeout(() => toast('Level ' + now.level + ' reached!'), shown ? 2200 : 0);
+    shown = true;
+  }
+  return shown;
+}
 function logAllDone() {
+  const before = snapshot();
   const g = DB.settings.dailyGoal;
   const t = dayTotals(todayKey());
   let added = 0;
@@ -299,7 +392,7 @@ function logAllDone() {
   if (added === 0) { toast('Already at goal on all three.'); return; }
   save();
   renderAll();
-  toast('Logged ' + added + ' reps to finish the day.');
+  if (!celebrate(before)) toast('Logged ' + added + ' reps to finish the day.');
 }
 
 /* ---------- today view ---------- */
@@ -308,7 +401,7 @@ const RING_C = 2 * Math.PI * RING_R;
 function ringHtml(core, done, goal) {
   const pct = Math.min(done / goal, 1);
   const off = RING_C * (1 - pct);
-  return '<div class="ring' + (done >= goal ? ' done' : '') + '">' +
+  return '<div class="ring' + (done >= goal ? ' done' : '') + '" data-ex="' + core.id + '">' +
     '<svg viewBox="0 0 96 96">' +
     '<circle class="ring-bg" cx="48" cy="48" r="' + RING_R + '"></circle>' +
     '<circle class="ring-fg" cx="48" cy="48" r="' + RING_R + '" stroke-dasharray="' + RING_C.toFixed(1) + '" stroke-dashoffset="' + off.toFixed(1) + '"' + (core.color ? ' style="stroke:' + core.color + '"' : '') + '></circle>' +
@@ -333,6 +426,7 @@ function renderToday() {
   document.getElementById('statTotal').textContent = lv.total;
   document.getElementById('statBest').textContent = Math.max(st, bestStreak());
   document.getElementById('streakNum').textContent = st;
+  renderFlame(st, complete || !!dayInfo(tk).rest || !!dayInfo(tk).freeze);
 
   const info = dayInfo(tk);
   const eb = document.getElementById('easeOffBanner');
@@ -407,6 +501,7 @@ function renderTodayBody() {
       '<button class="btn" data-quick="5">+5</button>' +
       '<button class="btn" data-quick="10">+10</button>' +
       '<button class="btn" data-quick="25">+25</button>' +
+      '<button class="btn counter-btn" title="Rep counter">Count</button>' +
       '</div>' +
       '<div class="log-row">' +
       '<select class="var-sel">' + c.vars.map((v) => '<option value="' + v.id + '">' + v.name + '</option>').join('') + '</select>' +
@@ -417,6 +512,7 @@ function renderTodayBody() {
     card.querySelectorAll('[data-quick]').forEach((b) => {
       b.addEventListener('click', () => { addSet(c.id, Number(b.getAttribute('data-quick'))); });
     });
+    card.querySelector('.counter-btn').addEventListener('click', () => openCounter(c, card.querySelector('.var-sel').value));
     card.querySelector('.log-btn').addEventListener('click', () => {
       const ex = card.querySelector('.var-sel').value;
       const input = card.querySelector('.reps-input');
@@ -435,10 +531,13 @@ function renderTodayBody() {
   const list = document.getElementById('todaySets');
   list.innerHTML = '';
   document.getElementById('todaySetsEmpty').style.display = sets.length ? 'none' : 'block';
+  document.getElementById('undoLast').hidden = !sets.length;
   for (const s of sets) {
     const row = document.createElement('div');
     row.className = 'item';
-    row.innerHTML = '<span><span class="tag">' + esc(EX_NAME[s.ex] || s.ex) + '</span>' + s.reps + ' reps</span>';
+    row.innerHTML = '<span><span class="tag">' + esc(EX_NAME[s.ex] || s.ex) + '</span>' + s.reps + ' reps' +
+      (s.fill ? ' <span class="muted small">(log all done)</span>' : '') +
+      ' <span class="muted small">' + new Date(s.ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) + '</span></span>';
     const del = document.createElement('button');
     del.className = 'del';
     del.textContent = 'Delete';
@@ -492,6 +591,7 @@ function renderHistory() {
     cell.addEventListener('click', () => { selectedDay = k; renderHistory(); });
     grid.appendChild(cell);
   }
+  renderHeatmap();
   renderDayDetail();
   renderWeekChart();
   renderMonthChart();
@@ -555,8 +655,8 @@ function toggleDayFlag(dateKey, flag) {
     if (count >= 1) { toast('Only one freeze per Mon-Sun week.'); return; }
   }
   info[flag] = turningOn;
-  if (!info.rest && !info.freeze && !info.recovery) delete DB.days[dateKey];
-  else DB.days[dateKey] = info;
+  info.ts = Date.now();
+  DB.days[dateKey] = info;
   save();
   renderAll();
 }
@@ -662,6 +762,7 @@ function renderRecords() {
     del.textContent = 'Delete';
     del.addEventListener('click', () => {
       DB.maxTests = DB.maxTests.filter((x) => x.id !== m.id);
+      DB.deleted[m.id] = Date.now();
       save(); renderAll();
     });
     row.appendChild(del);
@@ -689,6 +790,7 @@ function renderRecords() {
     del.textContent = 'Delete';
     del.addEventListener('click', () => {
       DB.measures = DB.measures.filter((x) => x.id !== m.id);
+      DB.deleted[m.id] = Date.now();
       save(); renderAll();
     });
     row.appendChild(del);
@@ -704,6 +806,10 @@ function renderSettings() {
   document.getElementById('weeklyCr').value = DB.settings.weeklyGoals.crunches;
   document.getElementById('reminderOn').checked = !!DB.settings.reminder.on;
   document.getElementById('reminderTime').value = DB.settings.reminder.time || '07:00';
+  document.querySelectorAll('#themeSeg button').forEach((b) => b.classList.toggle('on', b.getAttribute('data-theme') === DB.settings.theme));
+  document.getElementById('autoRestOn').checked = DB.settings.autoRest;
+  document.getElementById('soundOn').checked = DB.settings.sound;
+  document.getElementById('hapticsOn').checked = DB.settings.haptics;
 
   const mon = mondayOf(new Date());
   const t = { pushups: 0, squats: 0, crunches: 0 };
@@ -729,6 +835,7 @@ function renderSettings() {
 
 function renderAll() {
   renderBackupBanner();
+  renderRecap();
   renderToday();
   renderHistory();
   renderRecords();
@@ -775,6 +882,8 @@ function importJson(file) {
     if (!window.confirm(msg)) return;
     DB = incoming;
     DB.lastBackup = DB.lastBackup || todayKey();
+    touchMeta();
+    applyPrefs();
     save();
     renderAll();
     toast('Backup restored.');
@@ -824,36 +933,367 @@ function stopTimer() {
     timerLeft = Math.max(0, Math.ceil((timerEnd - Date.now()) / 1000));
   }
   document.getElementById('timerStart').textContent = 'Start';
+  document.getElementById('timerCard').classList.remove('running');
 }
+let lastBeep = null;
 function tickTimer() {
   if (!timerHandle) return;
+  const prev = timerLeft;
   timerLeft = Math.max(0, Math.ceil((timerEnd - Date.now()) / 1000));
   drawTimer();
+  /* Beep on 3, 2, 1 (only if we actually passed that second, not after the phone slept). */
+  if (timerLeft !== prev && timerLeft >= 1 && timerLeft <= 3 && lastBeep !== timerLeft && timerEnd - Date.now() > (timerLeft - 1) * 1000 - 400) {
+    lastBeep = timerLeft;
+    FX.play('tick');
+  }
   if (timerLeft <= 0) {
     clearInterval(timerHandle); timerHandle = null;
+    lastBeep = null;
     document.getElementById('timerStart').textContent = 'Start';
+    document.getElementById('timerCard').classList.remove('running');
     toast('Rest over. Go again.');
-    if (navigator.vibrate) navigator.vibrate(200);
+    FX.play('go');
+    FX.haptic('heavy');
   }
+}
+/* Auto rest: start a fresh countdown after logging a set. */
+function restartTimer() {
+  if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
+  timerLeft = timerSecs;
+  lastBeep = null;
+  startTimer();
 }
 function startTimer() {
   if (timerHandle) { stopTimer(); drawTimer(); return; }
   if (timerLeft <= 0) timerLeft = timerSecs;
   timerEnd = Date.now() + timerLeft * 1000;
   document.getElementById('timerStart').textContent = 'Pause';
+  document.getElementById('timerCard').classList.add('running');
   timerHandle = setInterval(tickTimer, 250);
 }
+
+/* ---------- streak flame ---------- */
+function renderFlame(st, safeToday) {
+  const el = document.getElementById('streakBadge');
+  const tier = st >= 100 ? 't4' : st >= 30 ? 't3' : st >= 7 ? 't2' : st >= 1 ? 't1' : 't0';
+  el.className = 'streak ' + tier + (st > 0 && !safeToday ? ' cold' : '');
+  el.title = st > 0 && !safeToday ? st + '-day streak. Finish today to keep it.' : st + '-day streak';
+}
+
+/* ---------- heatmap (last 53 weeks) ---------- */
+function renderHeatmap() {
+  const wrap = document.getElementById('heatmap');
+  const g = DB.settings.dailyGoal;
+  const today = parseKey(todayKey());
+  const start = addDays(today, -today.getDay() - 52 * 7); /* a Sunday, 52 weeks + this week back */
+  let html = '';
+  let total = 0, hits = 0;
+  const months = [];
+  for (let w = 0; w < 53; w++) {
+    const colStart = addDays(start, w * 7);
+    if (colStart.getDate() <= 7) months.push('<span style="grid-column:' + (w + 1) + '">' + colStart.toLocaleDateString(undefined, { month: 'short' }) + '</span>');
+    html += '<div class="hm-col">';
+    for (let d = 0; d < 7; d++) {
+      const day = addDays(colStart, d);
+      if (day > today) { html += '<i class="hm-cell future"></i>'; continue; }
+      const k = keyOf(day);
+      const t = dayTotals(k).total;
+      total += t;
+      const info = dayInfo(k);
+      let lvl = 0;
+      if (dayComplete(k)) { lvl = 4; hits++; }
+      else if (t > 0) lvl = t >= g * 2 ? 3 : t >= g ? 2 : 1;
+      html += '<i class="hm-cell l' + lvl + (info.rest || info.freeze ? ' rest' : '') + (k === selectedDay ? ' sel' : '') + '" data-k="' + k + '" title="' + fmtShort(k) + ': ' + t + ' reps"></i>';
+    }
+    html += '</div>';
+  }
+  wrap.innerHTML = '<div class="hm-months">' + months.join('') + '</div><div class="hm-grid">' + html + '</div>';
+  document.getElementById('heatmapSummary').textContent = total.toLocaleString() + ' reps and ' + hits + ' goal day' + (hits === 1 ? '' : 's') + ' in the last year.';
+  wrap.querySelectorAll('.hm-cell[data-k]').forEach((c) => c.addEventListener('click', () => {
+    selectedDay = c.getAttribute('data-k');
+    const d = parseKey(selectedDay);
+    calCursor = { y: d.getFullYear(), m: d.getMonth() };
+    renderHistory();
+    document.getElementById('dayDetail').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }));
+}
+/* The History tab is hidden until opened, so scroll the heatmap to today when it is shown. */
+function scrollHeatmapToEnd() {
+  const scroller = document.getElementById('heatmapScroll');
+  requestAnimationFrame(() => { scroller.scrollLeft = scroller.scrollWidth; });
+}
+
+/* ---------- weekly recap ---------- */
+function weekStats(mon) {
+  const t = { pushups: 0, squats: 0, crunches: 0, total: 0, goalDays: 0, best: null };
+  for (let i = 0; i < 7; i++) {
+    const k = keyOf(addDays(mon, i));
+    const d = dayTotals(k);
+    t.pushups += d.pushups; t.squats += d.squats; t.crunches += d.crunches; t.total += d.total;
+    if (dayComplete(k)) t.goalDays++;
+    if (d.total && (!t.best || d.total > t.best.total)) t.best = { date: k, total: d.total };
+  }
+  return t;
+}
+function renderRecap() {
+  const card = document.getElementById('recapCard');
+  const lastMon = addDays(mondayOf(new Date()), -7);
+  const lk = keyOf(lastMon);
+  const w = weekStats(lastMon);
+  if (DB.recapSeen === lk || !w.total) { card.hidden = true; return; }
+  const prev = weekStats(addDays(lastMon, -7));
+  let change = '';
+  if (prev.total) {
+    const pct = Math.round(((w.total - prev.total) / prev.total) * 100);
+    change = pct === 0 ? 'Same as the week before.' : (pct > 0 ? 'Up ' + pct + '%' : 'Down ' + Math.abs(pct) + '%') + ' from the week before.';
+  }
+  card.hidden = false;
+  document.getElementById('recapTitle').textContent = 'Week of ' + fmtShort(lk);
+  document.getElementById('recapBody').innerHTML =
+    '<div class="recap-big"><b>' + w.total.toLocaleString() + '</b><span>total reps</span></div>' +
+    '<div class="stat-row">' +
+    '<div class="stat"><b>' + w.pushups + '</b><span>push-ups</span></div>' +
+    '<div class="stat"><b>' + w.squats + '</b><span>squats</span></div>' +
+    '<div class="stat"><b>' + w.crunches + '</b><span>crunches</span></div>' +
+    '<div class="stat"><b>' + w.goalDays + '/7</b><span>goal days</span></div>' +
+    '</div>' +
+    '<p class="muted small">' + (w.best ? 'Best day: ' + fmtDate(w.best.date) + ', ' + w.best.total + ' reps. ' : '') + esc(change) + '</p>';
+  card.dataset.week = lk;
+}
+
+/* ---------- share card ---------- */
+function shareCanvas() {
+  const W = 1080, H = 1350;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  const grad = x.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#0f1a12'); grad.addColorStop(1, '#070a08');
+  x.fillStyle = grad; x.fillRect(0, 0, W, H);
+  const font = (w, s) => w + ' ' + s + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif';
+  const tk = todayKey();
+  const t = dayTotals(tk);
+  const g = DB.settings.dailyGoal;
+  const st = streakNow();
+  x.fillStyle = '#34d058';
+  x.beginPath(); x.roundRect(80, 90, 150, 84, 20); x.fill();
+  x.fillStyle = '#06130a'; x.font = font(900, 54); x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText('100', 155, 134);
+  x.textAlign = 'left'; x.fillStyle = '#eef4ee'; x.font = font(800, 58); x.fillText('Daily 100s', 260, 134);
+  x.fillStyle = '#93a093'; x.font = font(600, 38);
+  x.fillText(parseKey(tk).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }), 80, 250);
+  const rings = CORE.map((core) => ({ core, done: t[core.id] }));
+  const cx = W / 2, cy = 620;
+  rings.forEach((r, i) => {
+    const R = 280 - i * 78;
+    x.lineWidth = 60; x.lineCap = 'round';
+    x.strokeStyle = r.core.color + '33';
+    x.beginPath(); x.arc(cx, cy, R, 0, Math.PI * 2); x.stroke();
+    const pct = Math.min(r.done / g, 1);
+    if (pct > 0) {
+      x.strokeStyle = r.core.color;
+      x.beginPath(); x.arc(cx, cy, R, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(pct, 0.01)); x.stroke();
+    }
+  });
+  x.textAlign = 'center';
+  rings.forEach((r, i) => {
+    const colX = 200 + i * 340;
+    x.fillStyle = r.core.color; x.font = font(900, 96); x.fillText(String(r.done), colX, 1010);
+    x.fillStyle = '#93a093'; x.font = font(600, 34); x.fillText(r.core.name, colX, 1080);
+  });
+  x.fillStyle = '#eef4ee'; x.font = font(800, 50);
+  const line = dayComplete(tk) ? 'All three done' + (st > 1 ? ' · ' + st + '-day streak' : '') : (st > 0 ? st + '-day streak' : 'Day ' + Math.max(1, Math.round((parseKey(tk) - parseKey(DB.eraStart)) / 86400000) + 1));
+  x.fillText(line, cx, 1200);
+  x.fillStyle = '#5c6b5d'; x.font = font(600, 30); x.fillText('daily-100s.pages.dev', cx, 1280);
+  return c;
+}
+async function shareToday() {
+  FX.haptic('light');
+  const canvas = shareCanvas();
+  const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+  const file = new File([blob], 'daily-100s-' + todayKey() + '.png', { type: 'image/png' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'Daily 100s' });
+      return;
+    }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('Image saved.');
+}
+
+/* ---------- rep counter ---------- */
+const Counter = { core: null, ex: null, count: 0, motion: false, handler: null, state: 'up', lastRep: 0, avg: 9.81 };
+function openCounter(core, ex) {
+  Counter.core = core; Counter.ex = ex; Counter.count = 0;
+  document.getElementById('counterTitle').textContent = EX_NAME[ex] || core.name;
+  const dt = dayTotals(todayKey());
+  document.getElementById('counterSub').textContent = dt[core.id] + ' of ' + DB.settings.dailyGoal + ' done today';
+  document.getElementById('counterMotion').hidden = core.id !== 'squats';
+  document.getElementById('counterHint').textContent = core.id === 'pushups'
+    ? 'Put the phone under your face and tap it with your nose or chin at the bottom of each rep.'
+    : core.id === 'squats' ? 'Tap anywhere for each rep, or turn on motion and hold the phone against your chest.'
+    : 'Tap anywhere for each rep.';
+  drawCounter();
+  document.getElementById('counter').hidden = false;
+  document.body.classList.add('no-scroll');
+  FX.keepAwake(true);
+}
+function drawCounter() {
+  document.getElementById('counterNum').textContent = Counter.count;
+  document.getElementById('counterDone').textContent = Counter.count ? 'Log ' + Counter.count + ' reps' : 'Close';
+}
+function counterRep(delta) {
+  Counter.count = Math.max(0, Math.min(1000, Counter.count + delta));
+  drawCounter();
+  if (delta > 0) {
+    FX.haptic('light');
+    FX.play('rep');
+    const n = document.getElementById('counterNum');
+    n.classList.remove('bump'); void n.offsetWidth; n.classList.add('bump');
+  }
+}
+function closeCounter(log) {
+  stopMotion();
+  document.getElementById('counter').hidden = true;
+  document.body.classList.remove('no-scroll');
+  FX.keepAwake(false);
+  if (log && Counter.count > 0) addSet(Counter.ex, Counter.count);
+}
+/* Motion counting for squats: the phone feels extra force at the bottom of each squat as you
+   stop and push up. Count a rep each time the smoothed acceleration rises well above gravity
+   and then settles back, at most one every 0.9 s. It's approximate, so taps still work too. */
+async function startMotion() {
+  try {
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      const r = await DeviceMotionEvent.requestPermission();
+      if (r !== 'granted') { toast('Motion access was not allowed.'); return; }
+    }
+    if (typeof DeviceMotionEvent === 'undefined') { toast('This device has no motion sensor.'); return; }
+  } catch (e) { toast('Motion access failed.'); return; }
+  let smooth = 9.81;
+  let got = false;
+  Counter.state = 'up'; Counter.lastRep = 0;
+  Counter.handler = (e) => {
+    const a = e.accelerationIncludingGravity;
+    if (!a || a.x == null) return;
+    got = true;
+    const mag = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+    smooth = smooth * 0.7 + mag * 0.3;
+    Counter.avg = Counter.avg * 0.995 + mag * 0.005;
+    const now = Date.now();
+    if (Counter.state === 'up' && smooth > Counter.avg + 2.2 && now - Counter.lastRep > 900) {
+      Counter.state = 'down';
+      Counter.lastRep = now;
+      counterRep(1);
+    } else if (Counter.state === 'down' && smooth < Counter.avg + 0.6) {
+      Counter.state = 'up';
+    }
+  };
+  window.addEventListener('devicemotion', Counter.handler);
+  Counter.motion = true;
+  document.getElementById('counterMotion').textContent = 'Motion: on';
+  document.getElementById('counterMotion').classList.add('on');
+  setTimeout(() => { if (Counter.motion && !got) { stopMotion(); toast('No motion data from this device. Use taps instead.'); } }, 2500);
+}
+function stopMotion() {
+  if (Counter.handler) window.removeEventListener('devicemotion', Counter.handler);
+  Counter.handler = null;
+  Counter.motion = false;
+  const b = document.getElementById('counterMotion');
+  b.textContent = 'Motion: off';
+  b.classList.remove('on');
+}
+
+/* ---------- theme & preferences ---------- */
+function applyPrefs() {
+  const t = DB.settings.theme;
+  const dark = t === 'dark' || (t === 'auto' && !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches));
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', dark ? '#0b0f0c' : '#f4f7f4');
+  FX.setSound(DB.settings.sound);
+  FX.setHaptics(DB.settings.haptics);
+}
+if (window.matchMedia) {
+  const mq = window.matchMedia('(prefers-color-scheme: light)');
+  if (mq.addEventListener) mq.addEventListener('change', () => applyPrefs());
+}
+
+/* ---------- tabs & swipe ---------- */
+const TABS = ['today', 'history', 'records', 'settings'];
+function showTab(name) {
+  document.querySelectorAll('.tabbar button').forEach((x) => x.classList.toggle('on', x.getAttribute('data-view') === name));
+  document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
+  document.getElementById('view-' + name).classList.add('active');
+  window.scrollTo(0, 0);
+  if (name === 'history') scrollHeatmapToEnd();
+}
+function currentTab() {
+  const b = document.querySelector('.tabbar button.on');
+  return b ? b.getAttribute('data-view') : 'today';
+}
+(() => {
+  let sx = 0, sy = 0, st = 0, ok = false;
+  const main = document.getElementById('views');
+  main.addEventListener('touchstart', (e) => {
+    const tgt = e.target;
+    ok = e.touches.length === 1 && !tgt.closest('input, select, textarea, .hm-scroll');
+    if (!ok) return;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
+  }, { passive: true });
+  main.addEventListener('touchend', (e) => {
+    if (!ok) return;
+    const dx = e.changedTouches[0].clientX - sx;
+    const dy = e.changedTouches[0].clientY - sy;
+    if (Math.abs(dx) > 70 && Math.abs(dy) < 45 && Date.now() - st < 600) {
+      const i = TABS.indexOf(currentTab());
+      const next = dx < 0 ? Math.min(TABS.length - 1, i + 1) : Math.max(0, i - 1);
+      if (next !== i) { showTab(TABS[next]); FX.haptic('light'); }
+    }
+  }, { passive: true });
+})();
 
 /* ---------- wiring ---------- */
 document.getElementById('logAllDone').addEventListener('click', logAllDone);
 
 document.querySelectorAll('.tabbar button').forEach((b) => {
-  b.addEventListener('click', () => {
-    document.querySelectorAll('.tabbar button').forEach((x) => x.classList.remove('on'));
-    b.classList.add('on');
-    document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
-    document.getElementById('view-' + b.getAttribute('data-view')).classList.add('active');
-    window.scrollTo(0, 0);
+  b.addEventListener('click', () => showTab(b.getAttribute('data-view')));
+});
+/* A light tap of haptic feedback on every button. */
+document.addEventListener('click', (e) => {
+  if (e.target.closest('.tabbar button, .seg button, .btn-row .btn, .del')) FX.haptic('light');
+});
+document.getElementById('undoLast').addEventListener('click', undoLastSet);
+document.getElementById('shareBtn').addEventListener('click', shareToday);
+document.getElementById('recapDismiss').addEventListener('click', () => {
+  DB.recapSeen = document.getElementById('recapCard').dataset.week;
+  save();
+  renderAll();
+});
+const counterEl = document.getElementById('counter');
+document.getElementById('counterPad').addEventListener('pointerdown', (e) => { e.preventDefault(); counterRep(1); });
+document.getElementById('counterMinus').addEventListener('click', () => counterRep(-1));
+document.getElementById('counterDone').addEventListener('click', () => closeCounter(true));
+document.getElementById('counterCancel').addEventListener('click', () => closeCounter(false));
+document.getElementById('counterMotion').addEventListener('click', () => (Counter.motion ? stopMotion() : startMotion()));
+document.addEventListener('keydown', (e) => {
+  if (counterEl.hidden) return;
+  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); counterRep(1); }
+  if (e.key === 'Escape') closeCounter(false);
+});
+document.querySelectorAll('#themeSeg button').forEach((b) => b.addEventListener('click', () => {
+  DB.settings.theme = b.getAttribute('data-theme');
+  touchMeta(); save(); applyPrefs(); renderSettings();
+}));
+[['autoRestOn', 'autoRest'], ['soundOn', 'sound'], ['hapticsOn', 'haptics']].forEach(([id, key]) => {
+  document.getElementById(id).addEventListener('change', (e) => {
+    DB.settings[key] = e.target.checked;
+    touchMeta(); save(); applyPrefs();
   });
 });
 
@@ -883,6 +1323,7 @@ document.getElementById('saveRecovery').addEventListener('click', () => {
     return;
   }
   const info = DB.days[todayKey()] || {};
+  info.ts = Date.now();
   info.recovery = {
     soreness: sore >= 1 && sore <= 5 ? sore : null,
     fatigue: fat >= 1 && fat <= 5 ? fat : null,
@@ -896,8 +1337,8 @@ document.getElementById('saveRecovery').addEventListener('click', () => {
 document.getElementById('clearRecovery').addEventListener('click', () => {
   const info = DB.days[todayKey()] || {};
   delete info.recovery;
-  if (!info.rest && !info.freeze) delete DB.days[todayKey()];
-  else DB.days[todayKey()] = info;
+  info.ts = Date.now();
+  DB.days[todayKey()] = info;
   save();
   renderAll();
   toast('Recovery note cleared.');
@@ -920,12 +1361,14 @@ document.getElementById('challengeStart').addEventListener('click', () => {
   const base = Number(document.getElementById('challengeBase').value);
   if (!base || base < 5 || base > 200) { toast('Base target should be 5 to 200.'); return; }
   DB.challenge = { start: todayKey(), base: base, active: true, done: false };
+  touchMeta();
   save();
   renderAll();
   toast('Challenge started. Day 1 target is ' + base + ' per exercise.');
 });
 document.getElementById('challengeStop').addEventListener('click', () => {
   DB.challenge = null;
+  touchMeta();
   save();
   renderAll();
   toast('Challenge stopped.');
@@ -935,7 +1378,7 @@ document.getElementById('saveMax').addEventListener('click', () => {
   const ex = document.getElementById('maxEx').value;
   const reps = Number(document.getElementById('maxReps').value);
   if (!reps || reps < 1 || reps > 1000) { toast('Enter reps between 1 and 1000.'); return; }
-  DB.maxTests.push({ id: uid(), ex: ex, reps: reps, date: todayKey() });
+  DB.maxTests.push({ id: uid(), ex: ex, reps: reps, date: todayKey(), ts: Date.now() });
   save();
   renderAll();
   document.getElementById('maxReps').value = '';
@@ -947,7 +1390,7 @@ document.getElementById('saveMeasure').addEventListener('click', () => {
   const weight = w ? Number(w) : null;
   const waistNum = waist ? Number(waist) : null;
   if (!weight && !waistNum) { toast('Enter a weight or a waist measurement.'); return; }
-  DB.measures.push({ id: uid(), date: todayKey(), weight: weight, waist: waistNum });
+  DB.measures.push({ id: uid(), date: todayKey(), weight: weight, waist: waistNum, ts: Date.now() });
   save();
   renderAll();
   document.getElementById('weightInput').value = '';
@@ -963,6 +1406,7 @@ document.getElementById('saveGoals').addEventListener('click', () => {
   if (!dg || dg < 10 || dg > 500) { toast('Daily goal should be 10 to 500.'); return; }
   DB.settings.dailyGoal = dg;
   DB.settings.weeklyGoals = { pushups: pu || 0, squats: sq || 0, crunches: cr || 0 };
+  touchMeta();
   save();
   renderAll();
   toast('Goals saved.');
@@ -970,8 +1414,10 @@ document.getElementById('saveGoals').addEventListener('click', () => {
 document.getElementById('saveReminder').addEventListener('click', () => {
   DB.settings.reminder.on = document.getElementById('reminderOn').checked;
   DB.settings.reminder.time = document.getElementById('reminderTime').value || '07:00';
+  touchMeta();
   save();
   renderAll();
+  if (typeof Push !== 'undefined') { Push.refresh(); Push.render(); }
   toast('Reminder saved.');
 });
 
@@ -987,6 +1433,9 @@ document.getElementById('importFile').addEventListener('change', (e) => {
 document.getElementById('resetBtn').addEventListener('click', () => {
   if (!window.confirm('Delete all data in this app? This cannot be undone. Export a backup first if you want to keep it.')) return;
   DB = emptyDB();
+  DB.resetAt = Date.now();
+  touchMeta();
+  applyPrefs();
   save();
   renderAll();
   toast('All data reset.');
@@ -1013,6 +1462,7 @@ function refreshIfStale() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshIfStale(); });
 setInterval(refreshIfStale, 30000);
 
+applyPrefs();
 drawTimer();
 renderAll();
 requestPersistence();
