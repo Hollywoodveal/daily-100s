@@ -5,7 +5,7 @@ Offline-first PWA tracker for the daily challenge: 100 push-ups, 100 squats and
 rest timer, badges, a 30-day challenge, max-rep tests, measurements, recovery
 notes, and CSV/JSON export.
 
-Live at https://100-pushups.pages.dev
+Live at https://daily-100s.pages.dev
 
 ## How it works
 
