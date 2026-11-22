@@ -73,7 +73,7 @@ const FX = (() => {
   function play(name) { if (soundOn && sounds[name]) { try { sounds[name](); } catch (e) { /* ignore */ } } }
 
   /* ---------- confetti ---------- */
-  const COLORS = ['#34d058', '#4da3ff', '#f0b429', '#ff6b6b', '#c084fc', '#ffffff'];
+  const COLORS = ['#3ddc97', '#5aa9ff', '#ffb547', '#f3efe7', '#c49bff', '#ff8f7a'];
   function confetti(opts) {
     if (reduceMotion()) return;
     const o = Object.assign({ count: 140, spread: 1, originY: 0.35, duration: 2600 }, opts || {});

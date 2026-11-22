@@ -5,11 +5,11 @@ const STORE_KEY = 'push100-data-v1';
 const ERA_START = '2026-11-07';
 
 const CORE = [
-  { id: 'pushups', name: 'Push-ups', color: '#34d058',
+  { id: 'pushups', name: 'Push-ups', color: '#3ddc97',
     vars: [{ id: 'pushups', name: 'Standard' }, { id: 'wide', name: 'Wide' }, { id: 'diamond', name: 'Diamond' }] },
-  { id: 'squats', name: 'Squats', color: '#4da3ff',
+  { id: 'squats', name: 'Squats', color: '#5aa9ff',
     vars: [{ id: 'squats', name: 'Standard' }, { id: 'jump', name: 'Jump squats' }] },
-  { id: 'crunches', name: 'Crunches', color: '#f0b429',
+  { id: 'crunches', name: 'Crunches', color: '#ffb547',
     vars: [{ id: 'crunches', name: 'Standard' }] },
 ];
 const PARENT = { pushups: 'pushups', wide: 'pushups', diamond: 'pushups', squats: 'squats', jump: 'squats', crunches: 'crunches' };
@@ -165,9 +165,15 @@ function streakNow() {
   }
   return streak;
 }
+/* Earliest day worth scanning: the tracking start, or an earlier logged set (imported or synced). */
+function historyStart() {
+  let k = DB.eraStart;
+  for (const s of DB.sets) if (s.date < k) k = s.date;
+  return parseKey(k);
+}
 function bestStreak() {
   let best = 0, run = 0;
-  const start = parseKey(DB.eraStart);
+  const start = historyStart();
   const end = new Date();
   for (let d = new Date(start); d <= end; d = addDays(d, 1)) {
     const k = keyOf(d);
@@ -179,7 +185,7 @@ function bestStreak() {
   return best;
 }
 function first100Day() {
-  const start = parseKey(DB.eraStart);
+  const start = historyStart();
   const end = new Date();
   for (let d = new Date(start); d <= end; d = addDays(d, 1)) {
     const k = keyOf(d);
@@ -396,34 +402,57 @@ function logAllDone() {
 }
 
 /* ---------- today view ---------- */
-const RING_R = 40;
-const RING_C = 2 * Math.PI * RING_R;
-function ringHtml(core, done, goal) {
-  const pct = Math.min(done / goal, 1);
-  const off = RING_C * (1 - pct);
-  return '<div class="ring' + (done >= goal ? ' done' : '') + '" data-ex="' + core.id + '">' +
-    '<svg viewBox="0 0 96 96">' +
-    '<circle class="ring-bg" cx="48" cy="48" r="' + RING_R + '"></circle>' +
-    '<circle class="ring-fg" cx="48" cy="48" r="' + RING_R + '" stroke-dasharray="' + RING_C.toFixed(1) + '" stroke-dashoffset="' + off.toFixed(1) + '"' + (core.color ? ' style="stroke:' + core.color + '"' : '') + '></circle>' +
-    '<text class="ring-num" x="48" y="46">' + done + '</text>' +
-    '<text class="ring-den" x="48" y="64">of ' + goal + '</text>' +
-    '</svg><b>' + core.name + '</b><span>' + Math.round(pct * 100) + '%</span></div>';
+/* Concentric activity rings. Built once, then updated in place so progress animates smoothly. */
+const BIG = { size: 240, stroke: 22, gap: 6 };
+function bigRadius(i) { return BIG.size / 2 - BIG.stroke / 2 - 4 - i * (BIG.stroke + BIG.gap); }
+function renderRings(t, g) {
+  const wrap = document.getElementById('rings');
+  if (!wrap.querySelector('svg')) {
+    let svg = '<svg viewBox="0 0 ' + BIG.size + ' ' + BIG.size + '" role="img" aria-label="Today\'s progress rings">';
+    CORE.forEach((c, i) => {
+      const r = bigRadius(i), C = 2 * Math.PI * r;
+      svg += '<g class="ring" data-ex="' + c.id + '" style="--c:' + c.color + '">' +
+        '<circle class="ring-track" cx="120" cy="120" r="' + r + '"></circle>' +
+        '<circle class="ring-fg" cx="120" cy="120" r="' + r + '" stroke-dasharray="' + C.toFixed(2) + '" stroke-dashoffset="' + C.toFixed(2) + '"></circle></g>';
+    });
+    svg += '</svg>';
+    wrap.innerHTML = '<div class="rings-art">' + svg + '<div class="rings-center"><b id="ringsTotal">0</b><span id="ringsOf"></span></div></div>' +
+      '<ul class="ring-legend">' + CORE.map((c) => '<li data-ex="' + c.id + '"><i class="dot" style="background:' + c.color + '"></i><span>' + c.name + '</span><b></b></li>').join('') + '</ul>';
+  }
+  let sum = 0;
+  CORE.forEach((c, i) => {
+    const done = t[c.id];
+    sum += Math.min(done, g);
+    const r = bigRadius(i), C = 2 * Math.PI * r;
+    const pct = Math.min(done / g, 1);
+    const grp = wrap.querySelector('.ring[data-ex="' + c.id + '"]');
+    /* Leave a hairline so an empty ring still shows where it starts. */
+    requestAnimationFrame(() => grp.querySelector('.ring-fg').setAttribute('stroke-dashoffset', (C * (1 - pct)).toFixed(2)));
+    grp.classList.toggle('done', done >= g);
+    grp.classList.toggle('empty', done === 0);
+    const li = wrap.querySelector('li[data-ex="' + c.id + '"]');
+    li.querySelector('b').innerHTML = done + '<small>/' + g + '</small>';
+    li.classList.toggle('done', done >= g);
+  });
+  document.getElementById('ringsTotal').textContent = t.total;
+  document.getElementById('ringsOf').textContent = 'of ' + g * 3 + ' reps';
 }
 function renderToday() {
   const tk = todayKey();
   const t = dayTotals(tk);
   const g = DB.settings.dailyGoal;
-  document.getElementById('todayDate').textContent = fmtDate(tk);
+  document.getElementById('todayDate').textContent = parseKey(tk).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   const st = streakNow();
   const lv = levelInfo();
   const complete = dayComplete(tk);
-  document.getElementById('todayHeadline').textContent = complete ? 'Goal met. Nice work.' : 'Keep going.';
+  const left = Math.max(0, g - t.pushups) + Math.max(0, g - t.squats) + Math.max(0, g - t.crunches);
+  document.getElementById('todayHeadline').textContent = complete ? 'All three done.' : t.total ? left + ' reps to go' : 'Ready when you are';
   document.getElementById('todaySub').textContent = complete
-    ? 'All three exercises hit ' + g + ' today.'
-    : 'Daily goal is ' + g + ' reps on each exercise.';
+    ? 'Every ring is closed. See you tomorrow.'
+    : g + ' push-ups, ' + g + ' squats and ' + g + ' crunches.';
   document.getElementById('statStreak').textContent = st;
   document.getElementById('statLevel').textContent = lv.level;
-  document.getElementById('statTotal').textContent = lv.total;
+  document.getElementById('statTotal').textContent = lv.total.toLocaleString();
   document.getElementById('statBest').textContent = Math.max(st, bestStreak());
   document.getElementById('streakNum').textContent = st;
   renderFlame(st, complete || !!dayInfo(tk).rest || !!dayInfo(tk).freeze);
@@ -485,7 +514,7 @@ function renderTodayBody() {
   const t = dayTotals(tk);
   const g = DB.settings.dailyGoal;
   const info = dayInfo(tk);
-  document.getElementById('rings').innerHTML = CORE.map((c) => ringHtml(c, t[c.id], g)).join('');
+  renderRings(t, g);
 
   const wrap = document.getElementById('exerciseCards');
   wrap.innerHTML = '';
@@ -495,7 +524,7 @@ function renderTodayBody() {
     const card = document.createElement('div');
     card.className = 'ex';
     card.innerHTML =
-      '<div class="ex-head"><b>' + c.name + '</b><span class="count"><b>' + done + '</b> / ' + g + '</span></div>' +
+      '<div class="ex-head"><b><i class="dot" style="background:' + c.color + '"></i>' + c.name + '</b><span class="count"><b>' + done + '</b> / ' + g + '</span></div>' +
       '<div class="bar"><div class="bar-fill" style="width:' + Math.round(pct * 100) + '%;' + (c.color ? 'background:' + c.color : '') + '"></div></div>' +
       '<div class="quick-row">' +
       '<button class="btn" data-quick="5">+5</button>' +
@@ -508,7 +537,7 @@ function renderTodayBody() {
       '<div class="field"><input class="reps-input" type="number" inputmode="numeric" min="1" max="1000" placeholder="Reps"></div>' +
       '<button class="btn primary log-btn">Log set</button>' +
       '</div>' +
-      (c.vars.length > 1 ? '<p class="var-note">Wide and diamond push-ups count toward push-ups. Jump squats count toward squats.</p>' : '');
+      '';
     card.querySelectorAll('[data-quick]').forEach((b) => {
       b.addEventListener('click', () => { addSet(c.id, Number(b.getAttribute('data-quick'))); });
     });
@@ -1068,26 +1097,26 @@ function shareCanvas() {
   c.width = W; c.height = H;
   const x = c.getContext('2d');
   const grad = x.createLinearGradient(0, 0, 0, H);
-  grad.addColorStop(0, '#0f1a12'); grad.addColorStop(1, '#070a08');
+  grad.addColorStop(0, '#16233d'); grad.addColorStop(1, '#0b1120');
   x.fillStyle = grad; x.fillRect(0, 0, W, H);
   const font = (w, s) => w + ' ' + s + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif';
   const tk = todayKey();
   const t = dayTotals(tk);
   const g = DB.settings.dailyGoal;
   const st = streakNow();
-  x.fillStyle = '#34d058';
+  x.fillStyle = '#f3efe7';
   x.beginPath(); x.roundRect(80, 90, 150, 84, 20); x.fill();
-  x.fillStyle = '#06130a'; x.font = font(900, 54); x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillStyle = '#0b1120'; x.font = font(900, 54); x.textAlign = 'center'; x.textBaseline = 'middle';
   x.fillText('100', 155, 134);
-  x.textAlign = 'left'; x.fillStyle = '#eef4ee'; x.font = font(800, 58); x.fillText('Daily 100s', 260, 134);
-  x.fillStyle = '#93a093'; x.font = font(600, 38);
+  x.textAlign = 'left'; x.fillStyle = '#f3efe7'; x.font = font(800, 58); x.fillText('Daily 100s', 260, 134);
+  x.fillStyle = '#8b93a7'; x.font = font(600, 38);
   x.fillText(parseKey(tk).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }), 80, 250);
   const rings = CORE.map((core) => ({ core, done: t[core.id] }));
   const cx = W / 2, cy = 620;
   rings.forEach((r, i) => {
-    const R = 280 - i * 78;
-    x.lineWidth = 60; x.lineCap = 'round';
-    x.strokeStyle = r.core.color + '33';
+    const R = 280 - i * 74;
+    x.lineWidth = 58; x.lineCap = 'round';
+    x.strokeStyle = r.core.color + '26';
     x.beginPath(); x.arc(cx, cy, R, 0, Math.PI * 2); x.stroke();
     const pct = Math.min(r.done / g, 1);
     if (pct > 0) {
@@ -1099,12 +1128,12 @@ function shareCanvas() {
   rings.forEach((r, i) => {
     const colX = 200 + i * 340;
     x.fillStyle = r.core.color; x.font = font(900, 96); x.fillText(String(r.done), colX, 1010);
-    x.fillStyle = '#93a093'; x.font = font(600, 34); x.fillText(r.core.name, colX, 1080);
+    x.fillStyle = '#8b93a7'; x.font = font(600, 34); x.fillText(r.core.name, colX, 1080);
   });
-  x.fillStyle = '#eef4ee'; x.font = font(800, 50);
+  x.fillStyle = '#f3efe7'; x.font = font(800, 50);
   const line = dayComplete(tk) ? 'All three done' + (st > 1 ? ' · ' + st + '-day streak' : '') : (st > 0 ? st + '-day streak' : 'Day ' + Math.max(1, Math.round((parseKey(tk) - parseKey(DB.eraStart)) / 86400000) + 1));
   x.fillText(line, cx, 1200);
-  x.fillStyle = '#5c6b5d'; x.font = font(600, 30); x.fillText('daily-100s.pages.dev', cx, 1280);
+  x.fillStyle = '#5d667b'; x.font = font(600, 30); x.fillText('daily-100s.pages.dev', cx, 1280);
   return c;
 }
 async function shareToday() {
@@ -1215,7 +1244,7 @@ function applyPrefs() {
   const dark = t === 'dark' || (t === 'auto' && !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches));
   document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', dark ? '#0b0f0c' : '#f4f7f4');
+  if (meta) meta.setAttribute('content', dark ? '#0b1120' : '#eef1f6');
   FX.setSound(DB.settings.sound);
   FX.setHaptics(DB.settings.haptics);
 }

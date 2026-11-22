@@ -1,6 +1,6 @@
 /* Daily 100s service worker. Serves the cached app instantly and refreshes the cache in the
    background (stale-while-revalidate). Bump CACHE whenever you change a file. */
-const CACHE = 'push100-v4';
+const CACHE = 'push100-v5';
 const ASSETS = [
   './',
   './index.html',
