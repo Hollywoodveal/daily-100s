@@ -341,6 +341,7 @@ function addSet(ex, reps, dateKey) {
   FX.haptic('light');
   const celebrated = celebrate(before);
   const past = set.date !== todayKey();
+  if (!past) repFeedback(ex, reps);
   if (!celebrated) {
     toast('Logged ' + reps + ' ' + (EX_NAME[ex] || ex).toLowerCase() + (past ? ' for ' + fmtShort(set.date) : '') + '.', () => removeSet(set.id));
   }
@@ -422,6 +423,7 @@ function celebrate(before) {
     setTimeout(() => toast('Level ' + now.level + ' reached!'), shown ? 2200 : 0);
     shown = true;
   }
+  polishMoments(before);
   return shown;
 }
 function logAllDone() {
@@ -903,7 +905,8 @@ function renderRecords() {
   if (!sorted.length) {
     const p = document.createElement('p');
     p.className = 'empty';
-    p.textContent = 'No max-rep tests yet.';
+    p.innerHTML = '<b>No max-rep tests yet</b><span>Save your best unbroken set above to track it here.</span>';
+    p.classList.add('empty-rich');
     ml.appendChild(p);
   }
   for (const m of sorted) {
@@ -928,7 +931,8 @@ function renderRecords() {
   if (!msorted.length) {
     const p = document.createElement('p');
     p.className = 'empty';
-    p.textContent = 'No measurements yet.';
+    p.innerHTML = '<b>No measurements yet</b><span>Add your weight or waist to see changes over time.</span>';
+    p.classList.add('empty-rich');
     msl.appendChild(p);
   }
   for (const m of msorted) {
@@ -1160,9 +1164,12 @@ function renderFlame(st, safeToday) {
 }
 
 /* ---------- heatmap (last 53 weeks) ---------- */
+let heatmapFilter = 'all';
 function renderHeatmap() {
   const wrap = document.getElementById('heatmap');
   const g = DB.settings.dailyGoal;
+  const filtered = heatmapFilter !== 'all';
+  const filterName = filtered ? EX_NAME[heatmapFilter] : '';
   const today = parseKey(todayKey());
   const start = addDays(today, -today.getDay() - 52 * 7); /* a Sunday, 52 weeks + this week back */
   let html = '';
@@ -1176,18 +1183,22 @@ function renderHeatmap() {
       const day = addDays(colStart, d);
       if (day > today) { html += '<i class="hm-cell future"></i>'; continue; }
       const k = keyOf(day);
-      const t = dayTotals(k).total;
+      const totals = dayTotals(k);
+      const t = filtered ? totals[heatmapFilter] : totals.total;
       total += t;
       const info = dayInfo(k);
       let lvl = 0;
-      if (dayComplete(k)) { lvl = 4; hits++; }
+      if (filtered) {
+        if (t > 0 && t >= g) { lvl = 4; hits++; }
+        else if (t > 0) lvl = t >= g * .75 ? 3 : t >= g * .5 ? 2 : 1;
+      } else if (dayComplete(k)) { lvl = 4; hits++; }
       else if (t > 0) lvl = t >= g * 2 ? 3 : t >= g ? 2 : 1;
-      html += '<i class="hm-cell l' + lvl + (info.rest || info.freeze ? ' rest' : '') + (k === selectedDay ? ' sel' : '') + '" data-k="' + k + '" title="' + fmtShort(k) + ': ' + t + ' reps"></i>';
+      html += '<i class="hm-cell l' + lvl + (info.rest || info.freeze ? ' rest' : '') + (k === selectedDay ? ' sel' : '') + '" data-k="' + k + '" title="' + fmtShort(k) + ': ' + t + ' ' + (filtered ? filterName.toLowerCase() : 'reps') + '"></i>';
     }
     html += '</div>';
   }
   wrap.innerHTML = '<div class="hm-months">' + months.join('') + '</div><div class="hm-grid">' + html + '</div>';
-  document.getElementById('heatmapSummary').textContent = total.toLocaleString() + ' reps and ' + hits + ' goal day' + (hits === 1 ? '' : 's') + ' in the last year.';
+  document.getElementById('heatmapSummary').textContent = total.toLocaleString() + (filtered ? ' ' + filterName.toLowerCase() : ' reps') + ' and ' + hits + ' goal day' + (hits === 1 ? '' : 's') + ' in the last year.';
   wrap.querySelectorAll('.hm-cell[data-k]').forEach((c) => c.addEventListener('click', () => {
     selectedDay = c.getAttribute('data-k');
     const d = parseKey(selectedDay);
@@ -1406,6 +1417,18 @@ if (window.matchMedia) {
 /* ---------- tabs & swipe ---------- */
 const TABS = ['today', 'history', 'records', 'settings'];
 function showTab(name) {
+  const apply = () => applyTab(name);
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (document.startViewTransition && !reduce && currentTabSafe() !== name && !document.hidden) {
+    try { document.startViewTransition(apply); return; } catch (e) { /* fall back below */ }
+  }
+  apply();
+}
+function currentTabSafe() {
+  const b = document.querySelector('.tabbar button.on');
+  return b ? b.getAttribute('data-view') : 'today';
+}
+function applyTab(name) {
   document.querySelectorAll('.tabbar button').forEach((x) => x.classList.toggle('on', x.getAttribute('data-view') === name));
   document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
   document.getElementById('view-' + name).classList.add('active');
@@ -1785,6 +1808,92 @@ function saveReminder() {
 document.getElementById('reminderTime').addEventListener('change', saveReminder);
 document.getElementById('reminderOn').addEventListener('change', saveReminder);
 
+/* ---------- optional calendar reminder ---------- */
+/* If an update briefly pairs this script with the previous page, add the new controls. */
+if (!document.getElementById('hmFilter')) {
+  const filter = document.createElement('div');
+  filter.className = 'seg hm-filter';
+  filter.id = 'hmFilter';
+  filter.setAttribute('role', 'group');
+  filter.setAttribute('aria-label', 'Filter heatmap by exercise');
+  filter.innerHTML = '<button type="button" data-ex="all" class="on" aria-pressed="true">All</button>' +
+    '<button type="button" data-ex="pushups" aria-pressed="false">Push-ups</button>' +
+    '<button type="button" data-ex="squats" aria-pressed="false">Squats</button>' +
+    '<button type="button" data-ex="crunches" aria-pressed="false">Crunches</button>';
+  document.getElementById('heatmapScroll').before(filter);
+}
+if (!document.getElementById('reminderCalendarBtn')) {
+  const row = document.createElement('div');
+  row.className = 'reminder-calendar-row';
+  row.innerHTML = '<span class="muted small">Daily event with alert</span>' +
+    '<button class="btn" id="reminderCalendarBtn" type="button">Add to Calendar</button>';
+  document.getElementById('reminderTime').closest('.setting-row').after(row);
+}
+document.querySelectorAll('#hmFilter button').forEach((b) => b.addEventListener('click', () => {
+  heatmapFilter = b.dataset.ex;
+  document.querySelectorAll('#hmFilter button').forEach((x) => {
+    const on = x === b;
+    x.classList.toggle('on', on);
+    x.setAttribute('aria-pressed', String(on));
+  });
+  const scroller = document.getElementById('heatmapScroll');
+  const left = scroller.scrollLeft;
+  renderHeatmap();
+  scroller.scrollLeft = left;
+}));
+
+function reminderCalendarFile(time, now) {
+  const valid = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v || '');
+  if (!valid(time)) time = DB.settings.reminder.time;
+  if (!valid(time)) time = '07:00';
+  const parts = time.split(':').map(Number);
+  const pad = (n) => String(n).padStart(2, '0');
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), parts[0], parts[1], 0);
+  if (start <= now) start.setDate(start.getDate() + 1);
+  const end = new Date(start.getTime() + 15 * 60000);
+  /* Floating local times keep the daily event at the chosen clock time, including DST changes. */
+  const local = (d) => keyOf(d).replace(/-/g, '') + 'T' + pad(d.getHours()) + pad(d.getMinutes()) + '00';
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Daily 100s//Daily reminder//EN',
+    'CALSCALE:GREGORIAN',
+    'BEGIN:VEVENT',
+    'UID:' + now.getTime().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + '@daily-100s.pages.dev',
+    'DTSTAMP:' + stamp,
+    'DTSTART:' + local(start),
+    'DTEND:' + local(end),
+    'RRULE:FREQ=DAILY',
+    'SUMMARY:Daily 100s',
+    'DESCRIPTION:Time for your push-ups, squats and crunches.',
+    'TRANSP:TRANSPARENT',
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    'DESCRIPTION:Time for your Daily 100s',
+    'TRIGGER:PT0S',
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    ''
+  ].join('\r\n');
+}
+
+document.getElementById('reminderCalendarBtn').addEventListener('click', () => {
+  const input = document.getElementById('reminderTime');
+  const ics = reminderCalendarFile(input.value.slice(0, 5), new Date());
+  const name = 'daily-100s-reminder.ics';
+  const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  toast('Open the downloaded calendar file, then tap Add.');
+});
+
 document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
 document.getElementById('exportJsonBtn').addEventListener('click', exportJson);
 document.getElementById('backupNowBtn').addEventListener('click', exportJson);
@@ -1836,3 +1945,295 @@ applyPrefs();
 drawTimer();
 renderAll();
 requestPersistence();
+
+/* ---------- premium polish: rep feedback, celebration moments, recap images ---------- */
+(function polishMotionFlag() {
+  if (document.startViewTransition) document.documentElement.classList.add('vt');
+})();
+
+function polishReduce() {
+  return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+/* Floating "+N" over the rings and a quick pulse on the matching ring legend. */
+function repFeedback(ex, reps) {
+  const core = PARENT[ex] || ex;
+  let host = document.getElementById('rings');
+  if (!host || currentTabSafe() !== 'today') return;
+  const hr = host.getBoundingClientRect();
+  if (hr.bottom < 80 || hr.top > innerHeight - 80) host = document.getElementById('logPanel') || host;
+  const color = (CORE.find((c) => c.id === core) || {}).color || 'var(--jade)';
+  host.querySelectorAll('.rep-pop').forEach((n) => n.remove());
+  const pop = document.createElement('span');
+  pop.className = 'rep-pop';
+  pop.style.setProperty('--c', color);
+  pop.textContent = '+' + reps;
+  pop.setAttribute('aria-hidden', 'true');
+  host.appendChild(pop);
+  setTimeout(() => pop.remove(), 1100);
+  const rings = document.querySelector('#rings .rings-art') || document.getElementById('rings');
+  rings.classList.remove('logged');
+  void rings.offsetWidth;
+  rings.classList.add('logged');
+  setTimeout(() => rings.classList.remove('logged'), 600);
+}
+
+/* Celebration moments queue: one card at a time, tap anywhere or Nice to close. */
+const momentQueue = [];
+let momentOpen = false;
+let momentTimer = 0;
+function ringsArt(t, g) {
+  const size = 132, cx = 66;
+  let svg = '<svg viewBox="0 0 132 132" class="moment-rings">';
+  CORE.forEach((c, i) => {
+    const r = 58 - i * 17;
+    const circ = 2 * Math.PI * r;
+    const pct = Math.max(0, Math.min(1, (t ? t[c.id] : g) / g));
+    svg += '<circle cx="' + cx + '" cy="' + cx + '" r="' + r + '" fill="none" stroke="' + c.color + '" stroke-opacity=".16" stroke-width="12"/>';
+    svg += '<circle class="moment-ring" style="--len:' + circ.toFixed(1) + ';--off:' + (circ * (1 - pct)).toFixed(1) + ';animation-delay:' + (0.15 + i * 0.18).toFixed(2) + 's" cx="' + cx + '" cy="' + cx + '" r="' + r + '" fill="none" stroke="' + c.color + '" stroke-width="12" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + (circ * (1 - pct)).toFixed(1) + '" transform="rotate(-90 ' + cx + ' ' + cx + ')"/>';
+  });
+  return svg + '</svg>';
+}
+function medalArt(b) { return '<div class="moment-medal">' + medalSvg(b, true) + '</div>'; }
+function flameArt() {
+  return '<div class="moment-flame"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c1 3.2-.6 5-2 6.6C8.6 10.2 7 12 7 14.6 7 18.1 9.3 21 12 21s5-2.9 5-6.4c0-2-1-3.6-2-4.8-.3 1.5-1 2.6-2.1 3.1.4-3.6-.4-7.7-.9-10.9z"/></svg></div>';
+}
+function queueMoment(m) {
+  momentQueue.push(m);
+  if (!momentOpen) nextMoment();
+}
+function nextMoment() {
+  const m = momentQueue.shift();
+  const el = document.getElementById('moment');
+  if (!m) {
+    momentOpen = false;
+    el.hidden = true;
+    el.classList.remove('show');
+    return;
+  }
+  momentOpen = true;
+  document.getElementById('momentArt').innerHTML = m.art;
+  document.getElementById('momentKicker').textContent = m.kicker || '';
+  document.getElementById('momentTitle').textContent = m.title;
+  document.getElementById('momentText').textContent = m.text || '';
+  el.hidden = false;
+  el.classList.remove('show');
+  void el.offsetWidth;
+  el.classList.add('show');
+  clearTimeout(momentTimer);
+  momentTimer = setTimeout(closeMoment, 5200);
+}
+function closeMoment() {
+  clearTimeout(momentTimer);
+  const el = document.getElementById('moment');
+  el.classList.remove('show');
+  setTimeout(nextMoment, polishReduce() ? 0 : 220);
+}
+/* If an update briefly pairs this script with the previous page, add the new pieces. */
+function polishEnsureDom() {
+  if (!document.getElementById('moment')) {
+    const m = document.createElement('div');
+    m.className = 'moment'; m.id = 'moment'; m.hidden = true;
+    m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-labelledby', 'momentTitle');
+    m.innerHTML = '<div class="moment-card"><div class="moment-art" id="momentArt" aria-hidden="true"></div>' +
+      '<p class="moment-kicker" id="momentKicker"></p><h2 id="momentTitle"></h2><p class="moment-text" id="momentText"></p>' +
+      '<button class="btn primary" id="momentClose" type="button">Nice</button></div>';
+    document.body.appendChild(m);
+  }
+  if (!document.getElementById('shareMonthBtn')) {
+    const charts = document.querySelector('.duo-history-charts');
+    if (charts) {
+      const card = document.createElement('div');
+      card.className = 'card'; card.id = 'recapShareCard';
+      card.innerHTML = '<h3>Share a recap</h3><p class="muted small recap-share-note">A picture with your total reps, best day, streak and heatmap.</p>' +
+        '<div class="btn-row"><button class="btn" id="shareMonthBtn" type="button">This month</button>' +
+        '<button class="btn" id="shareYearBtn" type="button">This year</button></div>';
+      charts.appendChild(card);
+    }
+  }
+  const empty = document.getElementById('todaySetsEmpty');
+  if (empty && !empty.classList.contains('empty-rich')) {
+    const d = document.createElement('div');
+    d.className = 'empty empty-rich'; d.id = 'todaySetsEmpty'; d.hidden = empty.hidden;
+    d.innerHTML = '<span class="empty-art" aria-hidden="true"><i></i><i></i><i></i></span><b>No sets yet today</b><span>Tap +5, +10 or +25 to log your first set.</span>';
+    empty.replaceWith(d);
+  }
+}
+polishEnsureDom();
+document.getElementById('moment').addEventListener('click', closeMoment);
+
+const STREAK_MOMENTS = [3, 7, 14, 30, 50, 100, 200, 365];
+/* Called from celebrate() with the same before/after comparison it already uses. */
+function polishMoments(before) {
+  const now = snapshot();
+  const g = DB.settings.dailyGoal;
+  const list = [];
+  if (!before.complete && now.complete) {
+    const st = streakNow();
+    list.push({
+      art: ringsArt(now.totals, g),
+      kicker: 'Daily 100s',
+      title: 'All three done',
+      text: st > 1 ? st + '-day streak. See you tomorrow.' : 'Every ring closed today.',
+    });
+    if (STREAK_MOMENTS.indexOf(st) >= 0) {
+      list.push({ art: flameArt(), kicker: 'Streak', title: st + ' days in a row', text: st >= 30 ? 'That is real consistency.' : 'Keep it going tomorrow.' });
+    }
+  }
+  BADGES.filter((b) => now.badges.has(b.id) && !before.badges.has(b.id)).forEach((b) => {
+    list.push({ art: medalArt(b), kicker: 'Milestone unlocked', title: b.name, text: b.desc });
+  });
+  if (!list.length && now.level > before.level) {
+    list.push({ art: ringsArt(null, g), kicker: 'Level up', title: 'Level ' + now.level, text: 'Every 500 reps earns a level.' });
+  }
+  list.forEach(queueMoment);
+}
+
+/* ---------- monthly and yearly recap images ---------- */
+function recapStats(kind) {
+  const now = new Date();
+  let start, end, label, file;
+  if (kind === 'month') {
+    start = new Date(now.getFullYear(), now.getMonth(), 1);
+    end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    label = start.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    file = 'daily-100s-' + keyOf(start).slice(0, 7) + '.png';
+  } else {
+    start = new Date(now.getFullYear(), 0, 1);
+    end = new Date(now.getFullYear(), 11, 31);
+    label = String(now.getFullYear());
+    file = 'daily-100s-' + now.getFullYear() + '.png';
+  }
+  const today = parseKey(todayKey());
+  const last = end > today ? today : end;
+  const t = { pushups: 0, squats: 0, crunches: 0, total: 0, goalDays: 0, activeDays: 0, best: null, streak: 0 };
+  let run = 0;
+  for (let d = new Date(start); d <= last; d = addDays(d, 1)) {
+    const k = keyOf(d);
+    const x = dayTotals(k);
+    t.pushups += x.pushups; t.squats += x.squats; t.crunches += x.crunches; t.total += x.total;
+    if (x.total > 0) t.activeDays++;
+    if (x.total && (!t.best || x.total > t.best.total)) t.best = { date: k, total: x.total };
+    const info = dayInfo(k);
+    if (dayComplete(k)) { t.goalDays++; run++; if (run > t.streak) t.streak = run; }
+    else if (info.rest || info.freeze) { /* neutral */ }
+    else run = 0;
+  }
+  return { kind, start, end, last, label, file, t };
+}
+function recapCanvas(kind) {
+  const s = recapStats(kind);
+  const W = 1080, H = 1350;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  const grad = x.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#16233d'); grad.addColorStop(1, '#0b1120');
+  x.fillStyle = grad; x.fillRect(0, 0, W, H);
+  const font = (w, z) => w + ' ' + z + 'px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif';
+  const rr = (px, py, w, h, r) => { x.beginPath(); x.roundRect(px, py, w, h, r); };
+  /* header */
+  x.fillStyle = '#f3efe7'; rr(80, 80, 132, 74, 18); x.fill();
+  x.fillStyle = '#0b1120'; x.font = font(900, 48); x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText('100', 146, 118);
+  x.textAlign = 'left'; x.fillStyle = '#f3efe7'; x.font = font(800, 52); x.fillText('Daily 100s', 236, 118);
+  x.textAlign = 'right'; x.fillStyle = '#8b93a7'; x.font = font(600, 34);
+  x.fillText(kind === 'month' ? 'Monthly recap' : 'Yearly recap', W - 80, 118);
+  x.textAlign = 'left';
+  x.fillStyle = '#f3efe7'; x.font = font(800, 76); x.fillText(s.label, 80, 250);
+  /* total */
+  x.fillStyle = '#3ddc97'; x.font = font(900, 150); x.fillText(s.t.total.toLocaleString(), 80, 400);
+  x.fillStyle = '#8b93a7'; x.font = font(600, 38); x.fillText('total reps', 84, 500);
+  /* per exercise */
+  const cols = [['pushups', 'Push-ups', '#3ddc97'], ['squats', 'Squats', '#5aa9ff'], ['crunches', 'Crunches', '#ffb547']];
+  cols.forEach((col, i) => {
+    const px = 80 + i * 310;
+    x.fillStyle = 'rgba(255,255,255,.05)'; rr(px, 550, 290, 130, 24); x.fill();
+    x.fillStyle = col[2]; x.font = font(800, 56); x.fillText(s.t[col[0]].toLocaleString(), px + 24, 605);
+    x.fillStyle = '#8b93a7'; x.font = font(600, 28); x.fillText(col[1], px + 24, 650);
+  });
+  /* best day, streak, goal days */
+  const stats = [
+    ['Best day', s.t.best ? s.t.best.total.toLocaleString() + ' reps' : 'None yet', s.t.best ? fmtShort(s.t.best.date) : ''],
+    ['Best streak', s.t.streak + (s.t.streak === 1 ? ' day' : ' days'), 'goal days in a row'],
+    ['Goal days', String(s.t.goalDays), s.t.activeDays + ' active days'],
+  ];
+  stats.forEach((st, i) => {
+    const px = 80 + i * 310;
+    x.fillStyle = '#8b93a7'; x.font = font(600, 28); x.fillText(st[0], px, 735);
+    x.fillStyle = '#f3efe7'; x.font = font(800, 46); x.fillText(st[1], px, 785);
+    x.fillStyle = '#6f7890'; x.font = font(600, 26); x.fillText(st[2], px, 826);
+  });
+  /* heatmap */
+  const g = DB.settings.dailyGoal;
+  const top = 880;
+  x.fillStyle = '#8b93a7'; x.font = font(600, 28);
+  x.fillText(kind === 'month' ? 'Each day this month' : 'Your year', 80, top);
+  const level = (k) => {
+    const d = dayTotals(k);
+    if (dayComplete(k)) return 4;
+    if (d.total <= 0) return 0;
+    return d.total >= g * 2 ? 3 : d.total >= g ? 2 : 1;
+  };
+  const shades = ['rgba(255,255,255,.07)', 'rgba(61,220,151,.26)', 'rgba(61,220,151,.48)', 'rgba(61,220,151,.72)', '#3ddc97'];
+  if (kind === 'month') {
+    const cell = 62, gap = 12;
+    const first = s.start.getDay();
+    const days = s.end.getDate();
+    const gridW = 7 * cell + 6 * gap;
+    const left = (W - gridW) / 2;
+    const y0 = top + 64;
+    x.font = font(600, 22); x.textAlign = 'center'; x.fillStyle = '#6f7890';
+    ['S', 'M', 'T', 'W', 'T', 'F', 'S'].forEach((d, i) => x.fillText(d, left + i * (cell + gap) + cell / 2, top + 36));
+    for (let d = 1; d <= days; d++) {
+      const idx = first + d - 1;
+      const px = left + (idx % 7) * (cell + gap);
+      const py = y0 + Math.floor(idx / 7) * (cell + gap) * 0.86;
+      const k = keyOf(new Date(s.start.getFullYear(), s.start.getMonth(), d));
+      x.fillStyle = k > todayKey() ? 'rgba(255,255,255,.03)' : shades[level(k)];
+      rr(px, py, cell, cell * 0.86, 12); x.fill();
+    }
+    x.textAlign = 'left';
+  } else {
+    const colsN = 53, gap = 4;
+    const cell = Math.floor((W - 160 - (colsN - 1) * gap) / colsN);
+    const cellH = Math.round(cell * 2.4);
+    const gridW = colsN * cell + (colsN - 1) * gap;
+    const left = (W - gridW) / 2;
+    const start = addDays(s.start, -s.start.getDay());
+    const y0 = top + 40;
+    for (let w = 0; w < colsN; w++) {
+      for (let d = 0; d < 7; d++) {
+        const day = addDays(start, w * 7 + d);
+        if (day.getFullYear() !== s.start.getFullYear() || day > s.last) continue;
+        x.fillStyle = shades[level(keyOf(day))];
+        rr(left + w * (cell + gap), y0 + d * (cellH + gap), cell, cellH, 4); x.fill();
+      }
+    }
+  }
+  x.textAlign = 'center'; x.fillStyle = '#5d667b'; x.font = font(600, 28);
+  x.fillText('daily-100s.pages.dev', W / 2, H - 50);
+  x.textAlign = 'left';
+  return { canvas: c, file: s.file, stats: s };
+}
+async function shareRecap(kind) {
+  FX.haptic('light');
+  const r = recapCanvas(kind);
+  if (!r.stats.t.total) { toast('No reps logged ' + (kind === 'month' ? 'this month' : 'this year') + ' yet.'); return; }
+  const blob = await new Promise((res) => r.canvas.toBlob(res, 'image/png'));
+  const file = new File([blob], r.file, { type: 'image/png' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'Daily 100s recap' });
+      return;
+    }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = r.file;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('Recap image saved.');
+}
+if (document.getElementById('shareMonthBtn')) document.getElementById('shareMonthBtn').addEventListener('click', () => shareRecap('month'));
+if (document.getElementById('shareYearBtn')) document.getElementById('shareYearBtn').addEventListener('click', () => shareRecap('year'));

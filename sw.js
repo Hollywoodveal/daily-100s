@@ -1,6 +1,6 @@
 /* Daily 100s service worker. Serves the cached app instantly and refreshes the cache in the
    background (stale-while-revalidate). Bump CACHE whenever you change a file. */
-const CACHE = 'push100-v6';
+const CACHE = 'push100-v11';
 const ASSETS = [
   './',
   './index.html',
@@ -16,7 +16,7 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS.map((url) => new Request(url, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -31,7 +31,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || !e.request.url.startsWith(self.location.origin)) return;
   if (new URL(e.request.url).pathname.startsWith('/api/')) return; /* never cache the server API */
   e.respondWith(
-    caches.match(e.request, { ignoreSearch: true }).then((hit) => {
+    caches.open(CACHE).then((c) => c.match(e.request, { ignoreSearch: true })).then((hit) => {
       const net = fetch(e.request).then((res) => {
         if (res && res.ok) {
           const copy = res.clone();
