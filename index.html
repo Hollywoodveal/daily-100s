@@ -4,9 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b1120">
+<meta name="color-scheme" content="dark light">
 <title>Daily 100s</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="apple-touch-startup-image" media="(device-width: 466px) and (device-height: 678px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/launch-1398x2034.png">
+<link rel="apple-touch-startup-image" media="(device-width: 466px) and (device-height: 678px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)" href="splash/launch-2034x1398.png">
+<link rel="apple-touch-startup-image" media="(device-width: 669px) and (device-height: 951px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/launch-2007x2853.png">
+<link rel="apple-touch-startup-image" media="(device-width: 669px) and (device-height: 951px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape)" href="splash/launch-2853x2007.png">
 <link rel="apple-touch-startup-image" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/launch-1320x2868.png">
 <link rel="apple-touch-startup-image" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/launch-1290x2796.png">
 <link rel="apple-touch-startup-image" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="splash/launch-1206x2622.png">
@@ -40,7 +45,8 @@
 <main id="views">
   <!-- TODAY -->
   <section class="view active" id="view-today">
-    <section class="hero">
+    <div class="duo-pane duo-left">
+<section class="hero">
       <p class="hero-date" id="todayDate"></p>
       <h1 class="hero-title" id="todayHeadline">Today</h1>
       <p class="hero-sub" id="todaySub"></p>
@@ -85,8 +91,10 @@
       <p class="muted small" id="challengeBannerText"></p>
       <div class="bar"><div class="bar-fill" id="challengeBannerFill"></div></div>
     </div>
+    </div>
 
-    <div class="card log-panel" id="logPanel">
+    <div class="duo-pane duo-right">
+<div class="card log-panel" id="logPanel">
       <div class="ex-switch" id="exSwitch" role="tablist" aria-label="Exercise"></div>
       <div class="quick-row">
         <button class="btn" data-quick="5">+5</button>
@@ -117,7 +125,7 @@
         <button class="link-btn" id="undoLast" hidden>Undo last</button>
       </div>
       <div id="todaySets" class="list"></div>
-      <p class="empty" id="todaySetsEmpty">No sets yet. Tap +5, +10 or +25 above to log your first one.</p>
+      <div class="empty empty-rich" id="todaySetsEmpty"><span class="empty-art" aria-hidden="true"><i></i><i></i><i></i></span><b>No sets yet today</b><span>Tap +5, +10 or +25 to log your first set.</span></div>
       <button class="btn subtle" id="setsMore" hidden>Show all</button>
     </div>
 
@@ -125,16 +133,26 @@
       <span><b>Recovery and rest</b><span class="muted small" id="recoverySummary">Soreness, fatigue, rest day or streak freeze</span></span>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
     </button>
+    </div>
   </section>
 
   <!-- HISTORY -->
   <section class="view" id="view-history">
-    <div class="card">
+    <div class="duo-pane duo-history-year">
+<div class="card">
       <h3>Your year</h3>
+      <div class="seg hm-filter" id="hmFilter" role="group" aria-label="Filter heatmap by exercise">
+        <button type="button" data-ex="all" class="on" aria-pressed="true">All</button>
+        <button type="button" data-ex="pushups" aria-pressed="false">Push-ups</button>
+        <button type="button" data-ex="squats" aria-pressed="false">Squats</button>
+        <button type="button" data-ex="crunches" aria-pressed="false">Crunches</button>
+      </div>
       <div class="hm-scroll" id="heatmapScroll"><div id="heatmap" class="heatmap"></div></div>
       <div class="hm-legend"><span class="muted small" id="heatmapSummary"></span><span class="hm-key"><i class="hm-cell l0"></i><i class="hm-cell l1"></i><i class="hm-cell l2"></i><i class="hm-cell l3"></i><i class="hm-cell l4"></i></span></div>
     </div>
-    <div class="card">
+    </div>
+    <div class="duo-pane duo-history-cal">
+<div class="card">
       <h3>Calendar</h3>
       <div class="cal-head">
         <button class="btn" id="calPrev" aria-label="Previous month">‹</button>
@@ -148,7 +166,9 @@
       <h3 id="dayDetailTitle"></h3>
       <div id="dayDetailBody"></div>
     </div>
-    <div class="card">
+    </div>
+    <div class="duo-pane duo-history-charts">
+<div class="card">
       <h3>Week over week</h3>
       <div id="weekChart" class="bars"></div>
       <p class="muted small chart-detail" id="weekDetail"></p>
@@ -158,11 +178,21 @@
       <div id="monthChart" class="bars"></div>
       <p class="muted small chart-detail" id="monthDetail"></p>
     </div>
+    <div class="card" id="recapShareCard">
+      <h3>Share a recap</h3>
+      <p class="muted small recap-share-note">A picture with your total reps, best day, streak and heatmap.</p>
+      <div class="btn-row">
+        <button class="btn" id="shareMonthBtn" type="button">This month</button>
+        <button class="btn" id="shareYearBtn" type="button">This year</button>
+      </div>
+    </div>
+    </div>
   </section>
 
   <!-- RECORDS -->
   <section class="view" id="view-records">
-    <div class="card">
+    <div class="duo-pane duo-left">
+<div class="card">
       <h3>30-day challenge</h3>
       <div id="challengeSetup">
         <p class="muted small">Day 1 target is your base. It rises by 2 reps per day, so day 30 is base + 58. The target applies to each core exercise.</p>
@@ -185,8 +215,10 @@
       <h3>Personal records</h3>
       <div id="prList" class="list"></div>
     </div>
+    </div>
 
-    <div class="card">
+    <div class="duo-pane duo-right">
+<div class="card">
       <h3>Milestones</h3>
       <div id="badgeGrid" class="badges"></div>
       <p class="muted small" id="levelText"></p>
@@ -228,11 +260,13 @@
       <button class="btn primary" id="saveMeasure">Save measurement</button>
       <div id="measureList" class="list"></div>
     </div>
+    </div>
   </section>
 
   <!-- SETTINGS -->
   <section class="view" id="view-settings">
-    <h2 class="group-title">Goals</h2>
+    <div class="duo-pane duo-left">
+<h2 class="group-title">Goals</h2>
     <div class="card group">
       <label class="setting-row"><span>Daily goal per exercise</span><input id="dailyGoalInput" type="number" inputmode="numeric" min="10" max="500" value="100"></label>
       <label class="setting-row"><span>Weekly push-ups</span><input id="weeklyPu" type="number" inputmode="numeric" min="0" max="5000" value="700"></label>
@@ -247,6 +281,10 @@
     <h2 class="group-title">Reminder</h2>
     <div class="card group">
       <label class="setting-row"><span>Reminder time</span><input id="reminderTime" type="time" value="07:00"></label>
+      <div class="reminder-calendar-row">
+        <span class="muted small">Daily event with alert</span>
+        <button class="btn" id="reminderCalendarBtn" type="button">Add to Calendar</button>
+      </div>
       <label class="check-row"><input type="checkbox" id="reminderOn"><span><b>Banner in the app</b> <span class="muted">Shows after this time if you are not done yet.</span></span></label>
     </div>
     <div class="card">
@@ -258,8 +296,10 @@
         <button class="btn" id="pushOffBtn">Turn off</button>
       </div>
     </div>
+    </div>
 
-    <h2 class="group-title">Your data</h2>
+    <div class="duo-pane duo-right">
+<h2 class="group-title">Your data</h2>
     <div class="card" id="syncCard">
       <h3>Sync across devices</h3>
       <div id="syncOff">
@@ -326,6 +366,7 @@
       </div>
       <input type="file" id="importFile" accept="application/json,.json" hidden>
     </div>
+    </div>
   </section>
 </main>
 
@@ -337,6 +378,16 @@
 </nav>
 
 <div class="toast" id="toast"></div>
+
+<div class="moment" id="moment" hidden role="dialog" aria-modal="true" aria-labelledby="momentTitle">
+  <div class="moment-card">
+    <div class="moment-art" id="momentArt" aria-hidden="true"></div>
+    <p class="moment-kicker" id="momentKicker"></p>
+    <h2 id="momentTitle"></h2>
+    <p class="moment-text" id="momentText"></p>
+    <button class="btn primary" id="momentClose" type="button">Nice</button>
+  </div>
+</div>
 
 <div class="timer-pill" id="timerPill" hidden>
   <span>Rest</span><b id="timerPillTime">1:00</b>
